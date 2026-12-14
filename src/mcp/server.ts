@@ -15,7 +15,7 @@ import { runBatchDigest, type DigestOp } from "../lib/digest.js";
 import { readNotes, setSection, appendToSection, checkPlanItem, maybeCompact, SECTIONS, type Section } from "../lib/notes.js";
 import { compactTestOutput, truncateGeneric, isTestFailure } from "../lib/compact.js";
 import { loadConfig, overflowDir, logEvent, buildShellCommand, canonicalDrive, setTestStatus } from "../lib/core.js";
-import { findTranscript, traceSession, renderSession, renderAgent } from "../lib/trace.js";
+import { findTranscript, traceSession, renderSession, renderAgent, renderFind, renderLine } from "../lib/trace.js";
 
 // One notes namespace per project (not per session) — baked into the notes lib.
 const cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -136,15 +136,19 @@ server.tool(
 
 server.tool(
   "trace",
-  "Digest of how the agents in one Claude Code session behaved, read from its transcripts. For the main conversation and each subagent it gives the model, API responses, largest prompt, output tokens and estimated cost; tool calls by name; errors; identical calls that were repeated; files read more than once; whole-file reads that returned over 8K chars; the three largest tool results; and the size and first line of the final message. Each carries its transcript line number (L<n>), so a finding can cite it. It also counts the YesChef telemetry events logged for the session. With agent it returns that one agent's calls in order instead (the first 100 and last 30 when there are more), each marked #n for the API response that made it: calls sharing a number were sent together in one round trip. It returns no tool-result contents: read the cited line for those. Costs are estimates, not billing data. Without session it takes the project's most recently written transcript, which is normally the current session.",
+  "How the agents in one Claude Code session behaved, read from its transcripts so that nobody has to open them: a transcript line can hold tens of thousands of tokens, its text is JSON-escaped, and most turns are logged twice. With session alone it returns a digest. For the main conversation and each subagent: the model, API responses, largest prompt, output tokens and estimated cost; tool calls by name; errors; identical calls that were repeated; files read more than once; whole-file reads that returned over 8K chars; the three largest tool results; and the size and first line of the final message. Each carries its transcript line number (L<n>) to cite. It also counts the YesChef telemetry events logged for the session and names the telemetry file. With agent it returns that agent's calls in order (the first 100 and last 30 when there are more), each marked #n for the API response that made it: calls sharing a number were sent together in one round trip. With find it returns every place a text or regex occurs in what was said, called or returned, across all agents or the one named by agent, each with its line and the words around the match. Case is ignored. With line (and agent, default main) it returns what that line holds, decoded: a brief, a report, or a call together with its result. A long part is cut to its head and tail; add find to see it around a phrase instead. Costs are estimates, not billing data. Without session it takes the project's most recently written transcript, which is normally the current session.",
   {
     session: z.string().optional().describe("Session id or id prefix, or the full path of a .jsonl transcript (default: the most recently written one for this project)"),
-    agent: z.string().optional().describe("'main', a subagent id prefix, or part of an agent type such as 'scout': return that agent's call timeline"),
+    agent: z.string().optional().describe("'main', a subagent id prefix, or part of an agent type such as 'scout'. Alone: that agent's call timeline. With find or line: the agent to search or read"),
+    find: z.string().optional().describe("Text or regex to search the conversation for"),
+    line: z.number().int().positive().optional().describe("Transcript line number (the n of an L<n>) to show"),
   },
-  async ({ session, agent }) => {
+  async ({ session, agent, find, line }) => {
     const found = findTranscript(cwd, session);
     if ("error" in found) return text(`error: ${found.error}`);
     const traced = traceSession(found.path, cwd, cfg.pricing);
+    if (line !== undefined) return text(renderLine(traced, agent ?? "main", line, find));
+    if (find) return text(renderFind(traced, find, agent));
     return text(agent ? renderAgent(traced, agent) : renderSession(traced));
   }
 );

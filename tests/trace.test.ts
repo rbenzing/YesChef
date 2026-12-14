@@ -5,7 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { findTranscript, traceSession, traceTranscript, renderSession, renderAgent } from "../src/lib/trace.js";
+import { findTranscript, traceSession, traceTranscript, renderSession, renderAgent, renderFind, renderLine, type SessionTrace } from "../src/lib/trace.js";
 import { telemetryLogPath } from "../src/lib/core.js";
 
 const SESSION = "11111111-aaaa-bbbb-cccc-222222222222";
@@ -19,6 +19,22 @@ const assistant = (id: string, model: string, u: any, block: any) => JSON.string
 const toolUse = (id: string, name: string, input: any) => ({ type: "tool_use", id, name, input });
 const result = (useId: string, content: any, isError = false) =>
   JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "tool_result", tool_use_id: useId, content, ...(isError ? { is_error: true } : {}) }] } });
+/** A session of one transcript with no subagents, for the cases that need their own file. */
+const only = (file: string): SessionTrace => ({ sessionId: "s", file, agents: [traceTranscript(file, { id: "main", type: "chef" })], events: {}, telemetryFile: "" });
+/** A transcript whose first turn Claude Code logged a second time, as it does. */
+const withCopies = (file: string): string => {
+  const read = toolUse("t1", "Read", { file_path: "C:\\proj\\a.ts" });
+  writeFileSync(file, [
+    assistant("msg_1", "claude-opus-5-5", usage(100, 10), read),
+    result("t1", "contents"),
+    JSON.stringify({ type: "api-request-blob", message: { role: "assistant", content: [{ type: "text", text: "a copy" }, read] } }),
+    JSON.stringify({ type: "api-request-blob", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "contents" }] } }),
+    JSON.stringify({ type: "attachment", attachment: { type: "hook_success" } }),
+    assistant("msg_2", "claude-opus-5-5", usage(200, 10), { type: "text", text: "DONE" }),
+    JSON.stringify({ type: "api-request-blob", message: { role: "assistant", content: [{ type: "text", text: "a later copy" }] } }),
+  ].join("\n") + "\n");
+  return file;
+};
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "yeschef-trace-"));
@@ -122,21 +138,11 @@ describe("tracing a session", () => {
   // "api-request-blob" lines with no message id. Counting them doubled every call
   // and made each one look like an identical repeat with no result.
   it("counts a call once when the transcript logs its turn a second time", () => {
-    const file = join(root, "blobs.jsonl");
-    const read = toolUse("t1", "Read", { file_path: "C:\\proj\\a.ts" });
-    writeFileSync(file, [
-      assistant("msg_1", "claude-opus-5-5", usage(100, 10), read),
-      result("t1", "contents"),
-      JSON.stringify({ type: "api-request-blob", message: { role: "assistant", content: [{ type: "text", text: "a copy" }, read] } }),
-      JSON.stringify({ type: "api-request-blob", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "contents" }] } }),
-      JSON.stringify({ type: "attachment", attachment: { type: "hook_success" } }),
-      assistant("msg_2", "claude-opus-5-5", usage(200, 10), { type: "text", text: "DONE" }),
-      JSON.stringify({ type: "api-request-blob", message: { role: "assistant", content: [{ type: "text", text: "a later copy" }] } }),
-    ].join("\n") + "\n");
-    const a = traceTranscript(file, { id: "main", type: "chef" });
+    const session = only(withCopies(join(root, "blobs.jsonl")));
+    const a = session.agents[0]!;
     expect(a.calls.map((c) => [c.line, c.name, c.resultChars])).toEqual([[1, "Read", 8]]);
     expect(a.final).toEqual({ line: 6, text: "DONE" });
-    expect(renderAgent({ sessionId: "s", file, agents: [a], events: {} }, "main")).not.toContain("identical calls repeated");
+    expect(renderAgent(session, "main")).not.toContain("identical calls repeated");
   });
   // Even among conversation lines, a tool_use id is one call.
   it("counts a tool_use id once if a conversation line repeats it", () => {
@@ -168,6 +174,9 @@ describe("rendering the digest", () => {
   it("leaves tool-result contents out", () => {
     expect(renderSession(traceSession(transcript, cwd))).not.toContain("xxxxxxxx");
   });
+  it("names the telemetry file, so nobody has to guess it", () => {
+    expect(renderSession(traceSession(transcript, cwd))).toContain(`Telemetry events, one short JSON line each: ${telemetryLogPath(cwd)}`);
+  });
   it("says so when a session logged no telemetry", () => {
     writeFileSync(telemetryLogPath(cwd), "");
     expect(renderSession(traceSession(transcript, cwd))).toContain("telemetry: no events logged for this session");
@@ -197,10 +206,100 @@ describe("rendering the digest", () => {
   it("keeps a long timeline to its head and tail", () => {
     const long = join(root, "long.jsonl");
     writeFileSync(long, Array.from({ length: 200 }, (_, i) => assistant(`m${i}`, "claude-opus-5-5", usage(10, 1), toolUse(`u${i}`, "Grep", { pattern: `p${i}` }))).join("\n") + "\n");
-    const timeline = renderAgent({ sessionId: "s", file: long, agents: [traceTranscript(long, { id: "main", type: "chef" })], events: {} }, "main");
+    const timeline = renderAgent(only(long), "main");
     expect(timeline).toContain("… 70 calls omitted …");
     expect(timeline).toContain("L1 Grep p0");
     expect(timeline).toContain("L200 Grep p199");
     expect(timeline).not.toContain("L150 Grep");
+  });
+});
+
+// A transcript is a poor thing to grep: its text is JSON-escaped, a line can hold a
+// whole file, and most turns are logged twice. The search runs over the decoded
+// conversation and brings each match back with the words around it.
+describe("searching the conversation", () => {
+  it("finds a phrase in what was called and returned, with the line to cite", () => {
+    const text = renderFind(traceSession(transcript, cwd), "todo");
+    expect(text).toContain("2 matches in 2 places");
+    expect(text).toContain("main · chef");
+    expect(text).toContain("L4 call Grep: pattern: «TODO»");
+    expect(text).toContain("L6 result of Grep (L4): src/app.ts:3: «TODO»");
+  });
+  it("searches every agent, and counts the matches it does not show apart", () => {
+    const text = renderFind(traceSession(transcript, cwd), "auth\\.ts");
+    expect(text).toContain("abc123 · yeschef:scout");
+    expect(text).toContain("L1 call Read: file_path: C:\\proj\\src\\«auth.ts»");
+    expect(text).toContain("L3 call SubagentHandback (2 matches): message: ANSWER: login lives in «auth.ts» POINTERS: src/auth.ts:12");
+    expect(text).not.toContain("main · chef");
+  });
+  it("keeps to one agent when one is named", () => {
+    const traced = traceSession(transcript, cwd);
+    expect(renderFind(traced, "handed", "scout")).toContain("L4 assistant text: «Handed» back.");
+    expect(renderFind(traced, "handed", "main")).toContain("no match");
+    expect(renderFind(traced, "handed", "line-cook")).toContain("Agents: main (chef), abc123 (yeschef:scout)");
+  });
+  it("matches the text as it was, not as the file escapes it", () => {
+    const file = join(root, "escapes.jsonl");
+    writeFileSync(file, [
+      assistant("m1", "claude-opus-5-5", usage(10, 1), toolUse("e1", "Bash", { command: "run" })),
+      result("e1", 'she said "stop"\nthen call foo( twice'),
+    ].join("\n") + "\n");
+    expect(renderFind(only(file), '"stop"\\sthen')).toContain('L2 result of Bash (L1): she said «"stop" then» call foo( twice');
+    // "foo(" is not a regex, so it is searched for as written.
+    expect(renderFind(only(file), "foo(")).toContain("1 match in 1 place");
+  });
+  it("finds a turn once when the transcript logged it twice", () => {
+    const text = renderFind(only(withCopies(join(root, "blobs.jsonl"))), "contents|copy");
+    expect(text).toContain("1 match in 1 place");
+    expect(text).toContain("L2 result of Read (L1): «contents»");
+  });
+  it("says how many places it left out", () => {
+    const long = join(root, "long.jsonl");
+    writeFileSync(long, Array.from({ length: 45 }, (_, i) => assistant(`m${i}`, "claude-opus-5-5", usage(10, 1), toolUse(`u${i}`, "Grep", { pattern: `needle${i}` }))).join("\n") + "\n");
+    const text = renderFind(only(long), "needle");
+    expect(text).toContain("45 matches in 45 places");
+    expect(text).toContain("L30 call Grep");
+    expect(text).not.toContain("L31 call Grep");
+    expect(text).toContain("… 15 more places not shown");
+  });
+});
+
+describe("reading one line", () => {
+  it("shows a call together with its result", () => {
+    const text = renderLine(traceSession(transcript, cwd), "main", 9);
+    expect(text).toContain("main · chef · L9");
+    expect(text).toContain("── L9 call Bash · 17 chars\ncommand: npm test");
+    expect(text).toContain("── L10 error from Bash (L9) · 6 chars\nexit 1");
+  });
+  it("shows a result with the call it answers", () => {
+    expect(renderLine(traceSession(transcript, cwd), "main", 6)).toContain("── L6 result of Grep (L4) · 18 chars\nsrc/app.ts:3: TODO");
+  });
+  it("shows a subagent's handed-back report as written", () => {
+    expect(renderLine(traceSession(transcript, cwd), "scout", 3)).toContain("message: ANSWER: login lives in auth.ts\nPOINTERS: src/auth.ts:12");
+  });
+  it("cuts a long part to its head and tail, and shows the middle around a phrase on request", () => {
+    const file = join(root, "huge.jsonl");
+    writeFileSync(file, [
+      assistant("m1", "claude-opus-5-5", usage(10, 1), toolUse("h1", "Read", { file_path: "C:\\proj\\big.log" })),
+      result("h1", "HEAD" + "a".repeat(20_000) + " the NEEDLE here " + "b".repeat(20_000) + "TAIL"),
+    ].join("\n") + "\n");
+    const cutText = renderLine(only(file), "main", 2);
+    expect(cutText).toContain("HEAD");
+    expect(cutText).toContain("TAIL");
+    expect(cutText).toContain("30.0K chars omitted");
+    expect(cutText).not.toContain("NEEDLE");
+    expect(cutText.length).toBeLessThan(10_500);
+    const around = renderLine(only(file), "main", 2, "needle");
+    expect(around).toContain(" the «NEEDLE» here ");
+    expect(around).not.toContain("HEAD");
+    expect(around.length).toBeLessThan(3_500);
+    expect(renderLine(only(file), "main", 2, "absent")).toContain("(no match of /absent/ in this part)");
+  });
+  it("points at the nearest conversation lines when the line holds none", () => {
+    const session = only(withCopies(join(root, "blobs.jsonl")));
+    expect(renderLine(session, "main", 3)).toContain("L3 of main · chef is not a conversation line");
+    expect(renderLine(session, "main", 3)).toContain("Nearest: L2 and L6.");
+    expect(renderLine(session, "main", 99)).toContain("Nearest: L6.");
+    expect(renderLine(session, "nobody", 1)).toContain('no agent matching "nobody"');
   });
 });

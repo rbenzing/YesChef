@@ -2,7 +2,9 @@
 // agent (the main conversation and every subagent) called, how often, how big the
 // results were, and what it cost. A transcript line can hold tens of thousands of
 // tokens, so reading one to study an agent costs more than the waste being studied;
-// this turns a session into a page of counts with line numbers to cite.
+// this turns a session into a page of counts with line numbers to cite. The raw file
+// is a poor thing to search, too: its text is JSON-escaped and most turns are logged
+// twice. So the digest also searches the conversation and shows single lines, decoded.
 import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join } from "node:path";
@@ -36,6 +38,7 @@ export interface SessionTrace {
   file: string;
   agents: AgentTrace[];              // main first, then subagents in start order
   events: Record<string, number>;    // YesChef telemetry events logged for this session
+  telemetryFile: string;             // the project's telemetry log, where those events are
 }
 
 // ---------- locating transcripts ----------
@@ -84,6 +87,58 @@ function resultChars(content: any): number {
   return 0;
 }
 
+/** A transcript's conversation lines, parsed. Claude Code also logs bookkeeping lines,
+ *  and its "api-request-blob" lines carry a second copy of turns already written above.
+ *  A line still being written is skipped. */
+function* conversation(file: string): Generator<{ line: number; msg: any }> {
+  const raws = readFileSync(file, "utf8").split("\n");
+  for (let i = 0; i < raws.length; i++) {
+    if (!raws[i]) continue;
+    let obj: any;
+    try { obj = JSON.parse(raws[i]!); } catch { continue; }
+    if (obj?.type !== undefined && obj.type !== "assistant" && obj.type !== "user") continue;
+    yield { line: i + 1, msg: obj?.message };
+  }
+}
+
+/** One piece of the conversation as an agent would want to read it. */
+interface Block {
+  line: number;
+  kind: "text" | "call" | "result";
+  what: string;      // "assistant text", "call Read", "result of Read (L3)"
+  text: string;      // decoded: a call's input as "key: value" lines, a result's text
+  useId?: string;    // pairs a call with its result
+}
+
+function blocks(file: string): Block[] {
+  const out: Block[] = [];
+  const calls = new Map<string, { name: string; line: number }>();
+  for (const { line, msg } of conversation(file)) {
+    const who = msg?.role === "assistant" ? "assistant" : "user";
+    const content = typeof msg?.content === "string" ? [{ type: "text", text: msg.content }] : msg?.content;
+    if (!Array.isArray(content)) continue;
+    for (const b of content) {
+      if (b?.type === "text" && typeof b.text === "string" && b.text.trim()) {
+        out.push({ line, kind: "text", what: `${who} text`, text: b.text });
+      } else if (b?.type === "tool_use") {
+        const name = String(b.name ?? "?");
+        if (typeof b.id === "string") {
+          if (calls.has(b.id)) continue;   // one call per tool_use id, however often it is logged
+          calls.set(b.id, { name, line });
+        }
+        const text = Object.entries(b.input ?? {}).map(([key, v]) => `${key}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("\n");
+        out.push({ line, kind: "call", what: `call ${name}`, text, useId: b.id });
+      } else if (b?.type === "tool_result") {
+        const call = calls.get(b.tool_use_id);
+        const text = typeof b.content === "string" ? b.content
+          : Array.isArray(b.content) ? b.content.map((c: any) => (typeof c?.text === "string" ? c.text : `[${c?.type ?? "block"}]`)).join("\n") : "";
+        out.push({ line, kind: "result", what: `${b.is_error === true ? "error from" : "result of"} ${call ? `${call.name} (L${call.line})` : "a call not in this transcript"}`, text, useId: b.tool_use_id });
+      }
+    }
+  }
+  return out;
+}
+
 export function traceTranscript(
   file: string,
   who: { id: string; type: string; description?: string },
@@ -96,16 +151,9 @@ export function traceTranscript(
   // tells a batch of parallel calls (one round trip) from a run of separate turns.
   const responseOf = new Map<string, number>();
   let responseCount = 0;
-  readFileSync(file, "utf8").split("\n").forEach((raw, i) => {
-    if (!raw) return;
-    let obj: any;
-    try { obj = JSON.parse(raw); } catch { return; }   // a line still being written
-    // Only conversation lines count. Claude Code also logs bookkeeping lines, and its
-    // "api-request-blob" lines carry a second copy of turns already written above.
-    if (obj?.type !== undefined && obj.type !== "assistant" && obj.type !== "user") return;
-    const msg = obj?.message;
+  for (const { line, msg } of conversation(file)) {
     if (msg?.usage && typeof msg.usage === "object") found.promptMax = Math.max(found.promptMax, promptTokens(msg.usage));
-    if (!Array.isArray(msg?.content)) return;
+    if (!Array.isArray(msg?.content)) continue;
     let response = 0;
     if (msg.role === "assistant") {
       const known = typeof msg.id === "string" ? responseOf.get(msg.id) : undefined;
@@ -115,19 +163,19 @@ export function traceTranscript(
     for (const b of msg.content) {
       if (b?.type === "tool_use") {
         if (typeof b.id === "string" && byUseId.has(b.id)) continue;   // one call per tool_use id, however often it is logged
-        const call: ToolCall = { line: i + 1, response, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
+        const call: ToolCall = { line, response, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
         calls.push(call);
         if (typeof b.id === "string") byUseId.set(b.id, call);
         // A subagent that hands back through the tool puts its report in the call, not in a text block.
-        if (call.name === "SubagentHandback" && typeof b.input?.message === "string") found.handback = { line: i + 1, text: b.input.message };
+        if (call.name === "SubagentHandback" && typeof b.input?.message === "string") found.handback = { line, text: b.input.message };
       } else if (b?.type === "tool_result") {
         const call = byUseId.get(b.tool_use_id);
         if (call) { call.resultChars = resultChars(b.content); call.error = b.is_error === true; }
       } else if (b?.type === "text" && msg.role === "assistant" && typeof b.text === "string" && b.text.trim()) {
-        found.text = { line: i + 1, text: b.text };
+        found.text = { line, text: b.text };
       }
     }
-  });
+  }
   const usage = readUsageOfFile(file, pricing);
   const models: Record<string, number> = {};
   let responses = 0, outTokens = 0, costUSD = 0;
@@ -164,8 +212,9 @@ export function traceSession(transcript: string, cwd: string, pricing: Pricing =
     agents.push(...subs.sort((a, b) => a.born - b.born).map((s) => s.trace));
   }
   const events: Record<string, number> = {};
+  const telemetryFile = telemetryLogPath(cwd);
   try {
-    for (const line of readFileSync(telemetryLogPath(cwd), "utf8").split("\n")) {
+    for (const line of readFileSync(telemetryFile, "utf8").split("\n")) {
       if (!line.includes(sessionId)) continue;
       try {
         const e = JSON.parse(line);
@@ -173,7 +222,7 @@ export function traceSession(transcript: string, cwd: string, pricing: Pricing =
       } catch { /* partial line */ }
     }
   } catch { /* no telemetry for this project */ }
-  return { sessionId, file: transcript, agents, events };
+  return { sessionId, file: transcript, agents, events, telemetryFile };
 }
 
 // ---------- rendering ----------
@@ -253,7 +302,17 @@ function describe(a: AgentTrace): string[] {
 }
 
 const fileNote = (s: SessionTrace): string =>
-  `L<n> is a line number in the agent's transcript: ${s.file} for main, ${join(s.file.replace(/\.jsonl$/i, ""), "subagents", "agent-<id>.jsonl")} for a subagent.`;
+  `L<n> is a line number in the agent's transcript: ${s.file} for main, ${join(s.file.replace(/\.jsonl$/i, ""), "subagents", "agent-<id>.jsonl")} for a subagent. ` +
+  `Read a line with line:<n> and agent, and search with find, instead of opening the file: its lines are huge, JSON-escaped and mostly logged twice.`;
+
+const who = (a: AgentTrace): string => (a.id === "main" ? "main · chef" : `${a.id} · ${a.type}`);
+
+/** `agent` is "main", an id prefix, or part of an agent type. A string back is the error to show. */
+function pickAgent(s: SessionTrace, agent: string): AgentTrace | string {
+  const needle = agent.toLowerCase();
+  return s.agents.find((x) => x.id.toLowerCase().startsWith(needle)) ?? s.agents.find((x) => x.type.toLowerCase().includes(needle))
+    ?? `error: no agent matching "${agent}" in session ${s.sessionId}. Agents: ${s.agents.map((x) => `${x.id} (${x.type})`).join(", ")}`;
+}
 
 export function renderSession(s: SessionTrace): string {
   const responses = s.agents.reduce((n, a) => n + a.responses, 0);
@@ -269,18 +328,113 @@ export function renderSession(s: SessionTrace): string {
     ...shown.flatMap(describe),
     ...(shown.length < subs.length ? [`… ${subs.length - shown.length} cheaper subagents not shown`] : []),
     `Pass agent:"<id>" for one agent's call-by-call timeline. ${fileNote(s)}`,
+    `Telemetry events, one short JSON line each: ${s.telemetryFile}`,
   ].join("\n");
 }
 
-/** One agent's calls in order. `agent` is "main", an id prefix, or part of an agent type. */
+/** One agent's calls in order. */
 export function renderAgent(s: SessionTrace, agent: string): string {
-  const needle = agent.toLowerCase();
-  const a = s.agents.find((x) => x.id.toLowerCase().startsWith(needle)) ?? s.agents.find((x) => x.type.toLowerCase().includes(needle));
-  if (!a) return `error: no agent matching "${agent}" in session ${s.sessionId}. Agents: ${s.agents.map((x) => `${x.id} (${x.type})`).join(", ")}`;
+  const a = pickAgent(s, agent);
+  if (typeof a === "string") return a;
   const row = (c: ToolCall) => `#${c.response} L${c.line} ${c.name} ${target(c)} → ${c.resultChars ? `${k(c.resultChars)} chars` : "no result recorded"}${c.error ? " ERROR" : ""}`;
   const over = a.calls.length > TIMELINE_HEAD + TIMELINE_TAIL;
   const rows = over
     ? [...a.calls.slice(0, TIMELINE_HEAD).map(row), `… ${a.calls.length - TIMELINE_HEAD - TIMELINE_TAIL} calls omitted …`, ...a.calls.slice(-TIMELINE_TAIL).map(row)]
     : a.calls.map(row);
   return [...describe(a), "timeline (#n is the API response; calls sharing a number went out together in one round trip):", ...rows, fileNote(s)].join("\n");
+}
+
+// ---------- searching and reading the conversation ----------
+
+const FIND_AROUND = 100;     // characters of context either side of a match in a session-wide search
+const FIND_ROWS = 30;
+const LINE_AROUND = 1500;    // wider inside one line, where the search is a way to page through it
+const LINE_MATCHES = 3;
+const LINE_HEAD = 8000;
+const LINE_TAIL = 2000;
+
+/** A pattern that is not a valid regex is searched for as the text it is. */
+function matcher(pattern: string): RegExp {
+  try { return new RegExp(pattern, "gi"); } catch { return new RegExp(pattern.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "gi"); }
+}
+
+/** Every match of `re` in `text`, the first `max` shown with `around` characters either side.
+ *  A match inside the window already shown is counted but not shown again. */
+function excerpts(text: string, re: RegExp, around: number, max: number): { shown: string[]; total: number } {
+  const shown: string[] = [];
+  let total = 0, shownTo = 0;
+  re.lastIndex = 0;
+  for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (!m[0]) { re.lastIndex++; continue; }   // an empty match has nothing to show
+    total++;
+    if (shown.length >= max || m.index < shownTo) continue;
+    const from = Math.max(0, m.index - around);
+    shownTo = Math.min(text.length, m.index + m[0].length + around);
+    shown.push(`${from > 0 ? "…" : ""}${text.slice(from, m.index)}«${m[0]}»${text.slice(m.index + m[0].length, shownTo)}${shownTo < text.length ? "…" : ""}`);
+  }
+  return { shown, total };
+}
+
+/** Where a text or regex occurs in what the session's agents said, called and got back. */
+export function renderFind(s: SessionTrace, pattern: string, agent?: string): string {
+  let scope = s.agents;
+  if (agent) {
+    const a = pickAgent(s, agent);
+    if (typeof a === "string") return a;
+    scope = [a];
+  }
+  const re = matcher(pattern);
+  const out: string[] = [];
+  let matches = 0, places = 0;
+  for (const a of scope) {
+    const rows: string[] = [];
+    for (const b of blocks(a.file)) {
+      const { shown, total } = excerpts(b.text, re, FIND_AROUND, 1);
+      if (!total) continue;
+      matches += total;
+      if (++places <= FIND_ROWS) rows.push(`  L${b.line} ${b.what}${total > 1 ? ` (${total} matches)` : ""}: ${shown[0]!.replace(/\s+/g, " ")}`);
+    }
+    if (rows.length) out.push(who(a), ...rows);
+  }
+  const where = agent ? who(scope[0]!) : `session ${s.sessionId}`;
+  if (!places) return `find /${pattern}/ in ${where}: no match in what was said, called or returned (case ignored).`;
+  return [
+    `find /${pattern}/ in ${where}: ${matches} match${matches === 1 ? "" : "es"} in ${places} place${places === 1 ? "" : "s"} («» marks the match)`,
+    ...out,
+    ...(places > FIND_ROWS ? [`… ${places - FIND_ROWS} more places not shown: narrow the pattern${agent ? "" : " or pass agent"}.`] : []),
+    `Pass agent and line to read one of these lines.`,
+  ].join("\n");
+}
+
+/** What one transcript line holds, decoded. A call comes with its result; with `find`, each part is shown around its matches. */
+export function renderLine(s: SessionTrace, agent: string, line: number, find?: string): string {
+  const a = pickAgent(s, agent);
+  if (typeof a === "string") return a;
+  const all = blocks(a.file);
+  const here = all.filter((b) => b.line === line);
+  if (!here.length) {
+    const before = all.filter((b) => b.line < line).pop()?.line;
+    const after = all.find((b) => b.line > line)?.line;
+    const near = [before, after].filter((n) => n !== undefined).map((n) => `L${n}`).join(" and ");
+    return `error: L${line} of ${who(a)} is not a conversation line (bookkeeping, a logged copy, or past the end).${near ? ` Nearest: ${near}.` : " This transcript holds no conversation."}`;
+  }
+  // A call's result is what the reader came for, wherever it was logged.
+  const parts = here.flatMap((b) => {
+    const answer = b.kind === "call" && b.useId ? all.find((r) => r.kind === "result" && r.useId === b.useId && r.line !== line) : undefined;
+    return answer ? [b, answer] : [b];
+  });
+  const re = find ? matcher(find) : null;
+  const out = [`${who(a)} · L${line}`];
+  for (const b of parts) {
+    out.push(`── L${b.line} ${b.what} · ${k(b.text.length)} chars`);
+    if (re) {
+      const { shown, total } = excerpts(b.text, re, LINE_AROUND, LINE_MATCHES);
+      out.push(total ? shown.join("\n⋯\n") + (total > shown.length ? `\n(${total} matches of /${find}/ in this part)` : "") : `(no match of /${find}/ in this part)`);
+    } else if (b.text.length > LINE_HEAD + LINE_TAIL) {
+      out.push(`${b.text.slice(0, LINE_HEAD)}\n… ${k(b.text.length - LINE_HEAD - LINE_TAIL)} chars omitted: pass find with a phrase to see the part around it …\n${b.text.slice(-LINE_TAIL)}`);
+    } else {
+      out.push(b.text);
+    }
+  }
+  return out.join("\n");
 }

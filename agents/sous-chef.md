@@ -21,8 +21,10 @@ Behavior is recorded in two places, both outside the repo:
   `agent-<id>.meta.json` beside it naming the agent type, the brief's description
   and the model it ran on. A line is one content block: a tool call with its
   input, a tool result, or text.
-- **Telemetry.** `~/.claude/yeschef/logs/<project-slug>.jsonl` holds one event per
-  line with `ts`, `session` and `event`: `loop-blocked`, `dup-read-blocked`,
+- **Telemetry.** `~/.claude/yeschef/logs/<name>.jsonl`. `<name>` is not the
+  transcript folder's name: it is the working directory in lowercase with each
+  run of `:`, `\` or `/` as one `-` (`c-git-yeschef` for `C:\GIT\YesChef`). It
+  holds one event per line with `ts`, `session` and `event`: `loop-blocked`, `dup-read-blocked`,
   `paralysis-tripped`, `stop-blocked`, `stop-allowed`, `compacted`,
   `subagentstart` and `subagentstop` (with the agent type), `run-tests`,
   `batch-digest`, and `session-end` (tokens and cost per model, and the top-tier
@@ -115,15 +117,24 @@ run to the chef unless the ticket authorizes it.
 If you learn something durable about how the brigade behaves, append one line to
 `mcp__plugin_yeschef_yeschef__notes` (section: discoveries).
 
-## Report contract
+## Report contract — your final message MUST obey this
 
 - `FINDINGS:` one bullet per behavior: what was observed, with a pointer
   (transcript path and line, or telemetry event and session) · the mechanism ·
-  how well supported it is [established | supported | preliminary | speculative]
-  · the alternative you could not rule out.
+  how well supported the mechanism is · the alternative you could not rule out.
 - `CHANGES:` per change: `file:line`, what to change and why, proposed or applied,
   and the observation that tests it.
 - `UNKNOWN:` what the evidence cannot show.
+
+The support label rates the cause you name, not the observation: a count can be
+exact while the reason given for it is a guess. Two things that happened close
+together are not yet cause and effect, so look for the case that would break the
+link: an occurrence with the cause absent, or timestamps in the wrong order.
+
+- `established`: you ran that check, the cause survived it, and no rival is left.
+- `supported`: you ran that check and the cause survived it, but a rival remains.
+- `preliminary`: the cause fits what you saw, and no such check was run.
+- `speculative`: a guess the evidence does not yet bear on.
 
 Keep it compact: the chef reads every line. Never paste transcript content beyond
 one short excerpt per finding.

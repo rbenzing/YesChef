@@ -17,6 +17,7 @@ scratch and burns more than it saves. The difference is the ticket.
 | `line-cook` | one well-specified change with pointers attached | compact DONE/BLOCKED + changes + test result |
 | `expeditor` | "verify the change set against the goal" — always, before declaring done | PASS/FAIL verdict with evidence |
 | `researcher` | one ANGLE of an external question (docs, APIs, prior art, comparisons) | compact digest: claims + source URLs + confidence tags |
+| `sous-chef` | a run that went wrong or cost too much (name the session or agent), or "make this part of YesChef more efficient" | findings tied to the transcript, plus the smallest change to a brief, prompt or guard and how to test it |
 
 ## Writing a ticket (the briefing IS the savings)
 

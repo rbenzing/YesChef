@@ -293,11 +293,16 @@ export const WALK_DOT_ALLOW = new Set([".github", ".claude", ".claude-plugin"]);
 
 // ---------- telemetry ----------
 
+/** The project's telemetry log: one JSON event per line. */
+export function telemetryLogPath(cwd: string): string {
+  return join(yeschefHome(), "logs", `${projectSlug(cwd)}.jsonl`);
+}
+
 export function logEvent(cwd: string, sessionId: string, event: string, data: Record<string, any> = {}): void {
   try {
-    const dir = ensureDir(join(yeschefHome(), "logs"));
+    ensureDir(join(yeschefHome(), "logs"));
     const line = JSON.stringify({ ts: new Date().toISOString(), session: sessionId, event, ...data });
-    appendFileSync(join(dir, `${projectSlug(cwd)}.jsonl`), line + "\n");
+    appendFileSync(telemetryLogPath(cwd), line + "\n");
   } catch {
     /* telemetry must never break the session */
   }
@@ -381,7 +386,8 @@ function matchBySubstring<T>(model: string | null, table: Record<string, T>): T 
   return undefined;
 }
 
-const promptTokens = (u: any): number =>
+/** A request's prompt size: all input tokens, cache reads and cache writes included. */
+export const promptTokens = (u: any): number =>
   (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0);
 
 // Marks billedModel appends to a model id; priceFor reads them back.
@@ -540,6 +546,13 @@ function scanUsageInto(
     contextTokensLast = promptTokens(u);
   }
   return { seen: turns.length > 0, contextTokensLast };
+}
+
+/** Usage of ONE transcript file by billed model, without its subagents. */
+export function readUsageOfFile(filePath: string, pricing: Pricing = DEFAULTS.pricing): { models: Record<string, ModelUsage> } {
+  const models: Record<string, ModelUsage> = {};
+  scanUsageInto(filePath, models, emptyTiers(), false, pricing);
+  return { models };
 }
 
 /**

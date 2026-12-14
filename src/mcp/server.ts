@@ -1,8 +1,9 @@
-// The YesChef kitchen: a bundled stdio MCP server exposing four token-thrift tools.
+// The YesChef kitchen: a bundled stdio MCP server exposing five token-thrift tools.
 //   folder_desc  — pre-indexed annotated repo tree (BouzéCode's GetFolderDescription)
 //   batch_digest — many discovery ops in ONE tool call (the Discover turn, collapsed)
 //   notes        — shared mise-en-place scratchpad (goal/plan/discoveries/decisions)
 //   run_tests    — test runner with compacted output (failures only, or a one-liner)
+//   trace        — behavior digest of a session's agents, read from its transcripts
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -14,6 +15,7 @@ import { runBatchDigest, type DigestOp } from "../lib/digest.js";
 import { readNotes, setSection, appendToSection, checkPlanItem, maybeCompact, SECTIONS, type Section } from "../lib/notes.js";
 import { compactTestOutput, truncateGeneric, isTestFailure } from "../lib/compact.js";
 import { loadConfig, overflowDir, logEvent, buildShellCommand, canonicalDrive, setTestStatus } from "../lib/core.js";
+import { findTranscript, traceSession, renderSession, renderAgent } from "../lib/trace.js";
 
 // One notes namespace per project (not per session) — baked into the notes lib.
 const cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -129,6 +131,21 @@ server.tool(
     }
     logEvent(cwd, "mcp", "run-tests", { exit: result.code, savedChars: r.savedChars });
     return text(`exit ${result.code}\n${r.text}`);
+  }
+);
+
+server.tool(
+  "trace",
+  "Digest of how the agents in one Claude Code session behaved, read from its transcripts. For the main conversation and each subagent it gives the model, API responses, largest prompt, output tokens and estimated cost; tool calls by name; errors; identical calls that were repeated; files read more than once; whole-file reads that returned over 8K chars; the three largest tool results; and the size and first line of the final message. Each carries its transcript line number (L<n>), so a finding can cite it. It also counts the YesChef telemetry events logged for the session. With agent it returns that one agent's calls in order instead (the first 100 and last 30 when there are more). It returns no tool-result contents: read the cited line for those. Costs are estimates, not billing data. Without session it takes the project's most recently written transcript, which is normally the current session.",
+  {
+    session: z.string().optional().describe("Session id or id prefix, or the full path of a .jsonl transcript (default: the most recently written one for this project)"),
+    agent: z.string().optional().describe("'main', a subagent id prefix, or part of an agent type such as 'scout': return that agent's call timeline"),
+  },
+  async ({ session, agent }) => {
+    const found = findTranscript(cwd, session);
+    if ("error" in found) return text(`error: ${found.error}`);
+    const traced = traceSession(found.path, cwd, cfg.pricing);
+    return text(agent ? renderAgent(traced, agent) : renderSession(traced));
   }
 );
 

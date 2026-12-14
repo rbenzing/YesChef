@@ -33,7 +33,7 @@ Agentic context grows quadratically: every turn resends the whole history, so a 
 ## ✨ Features
 
 - Token-thrift MCP tools and pre-indexed folder digests
-- Subagent brigade for isolated bulk work (scout, line-cook, expeditor, researcher)
+- Subagent brigade for isolated bulk work (scout, line-cook, expeditor, researcher), plus a sous-chef that studies how the brigade behaved and tunes it
 - Hook points: session-start, user-prompt, pre-tool, post-tool, stop, compact, subagent, session-end
 - Loop guard, duplicate-read guard, stop guard, and configurable enforcement dials
 - Workflows: scripted Discover→Plan→Cook→Verify and Research→Cross-check→Synthesize
@@ -83,8 +83,8 @@ Optional statusline (context %, cost, tokens trimmed, waste blocked): add to `~/
 | Layer | Pieces | What it does |
 |---|---|---|
 | **Hooks** | session-start, user-prompt, pre-tool, post-tool, stop, compact, subagent, session-end | Seed house rules; short reminder; loop guard; duplicate-read blocking |
-| **MCP tools** | `folder_desc`, `batch_digest`, `notes`, `run_tests` | Pre-indexed repo tree in a few hundred tokens; many glob/grep/read ops in ONE call; shared mise-en-place scratchpad |
-| **Brigade** (subagents) | `scout` (haiku, read-only), `line-cook`, `expeditor`, `researcher` | Bulk exploration/implementation/verification/research in isolated contexts — results compacted before returning |
+| **MCP tools** | `folder_desc`, `batch_digest`, `notes`, `run_tests`, `trace` | Pre-indexed repo tree in a few hundred tokens; many glob/grep/read ops in ONE call; shared mise-en-place scratchpad; compacted test runs; a per-agent behavior digest of a session |
+| **Brigade** (subagents) | `scout` (haiku, read-only), `line-cook`, `expeditor`, `researcher`, `sous-chef` | Bulk exploration/implementation/verification/research in isolated contexts — results compacted before returning. `sous-chef` reviews how the brigade behaved, from transcripts and telemetry, and proposes fixes |
 | **Workflows** | `full-service.js`, `research-service.js` | Scripted Discover→Plan→Cook→Verify and Angles→Sweep→Cross-check→Synthesize; intermediate results live in script variables |
 | **Skills** | `mise-en-place`, `brigade` | The methodology and delegation playbook |
 | **Commands** | `/yeschef:prep`, `/yeschef:cook`, `/yeschef:research`, `/yeschef:iterate`, `/yeschef:report`, `/yeschef:eighty-six` | Prep the kitchen · full coding service · cited research service · iterations · reporting · abort |

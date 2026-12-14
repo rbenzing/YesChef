@@ -183,11 +183,14 @@ function saveState(cwd2, sessionId2, s) {
   } catch {
   }
 }
+function telemetryLogPath(cwd2) {
+  return join(yeschefHome(), "logs", `${projectSlug(cwd2)}.jsonl`);
+}
 function logEvent(cwd2, sessionId2, event, data = {}) {
   try {
-    const dir = ensureDir(join(yeschefHome(), "logs"));
+    ensureDir(join(yeschefHome(), "logs"));
     const line = JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), session: sessionId2, event, ...data });
-    appendFileSync(join(dir, `${projectSlug(cwd2)}.jsonl`), line + "\n");
+    appendFileSync(telemetryLogPath(cwd2), line + "\n");
   } catch {
   }
 }

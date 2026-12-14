@@ -35,7 +35,7 @@ describe("hook matchers", () => {
 
 describe("plugin MCP tool references", () => {
   it("finds the registered tools", () => {
-    expect([...registered].sort()).toEqual(["batch_digest", "folder_desc", "notes", "run_tests"]);
+    expect([...registered].sort()).toEqual(["batch_digest", "folder_desc", "notes", "run_tests", "trace"]);
   });
 
   it("never uses a non-plugin yeschef MCP prefix", () => {

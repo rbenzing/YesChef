@@ -2,7 +2,6 @@
 
 // src/report.ts
 import { readFileSync as readFileSync2, existsSync as existsSync2 } from "node:fs";
-import { join as join2 } from "node:path";
 
 // src/lib/core.ts
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
@@ -121,11 +120,14 @@ function loadConfig(cwd2) {
   return cfg2;
 }
 var READS_RETENTION_MS = 60 * 6e4;
+function telemetryLogPath(cwd2) {
+  return join(yeschefHome(), "logs", `${projectSlug(cwd2)}.jsonl`);
+}
 
 // src/report.ts
 var cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 var cfg = loadConfig(cwd);
-var logPath = join2(yeschefHome(), "logs", `${projectSlug(cwd)}.jsonl`);
+var logPath = telemetryLogPath(cwd);
 if (!existsSync2(logPath)) {
   console.log(`No telemetry yet for this project (expected at ${logPath}).`);
   process.exit(0);

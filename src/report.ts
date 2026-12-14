@@ -1,11 +1,10 @@
 // CLI for /yeschef:report — aggregates the telemetry JSONL for this project.
 import { readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
-import { yeschefHome, projectSlug, loadConfig } from "./lib/core.js";
+import { telemetryLogPath, loadConfig } from "./lib/core.js";
 
 const cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 const cfg = loadConfig(cwd);
-const logPath = join(yeschefHome(), "logs", `${projectSlug(cwd)}.jsonl`);
+const logPath = telemetryLogPath(cwd);
 
 if (!existsSync(logPath)) {
   console.log(`No telemetry yet for this project (expected at ${logPath}).`);

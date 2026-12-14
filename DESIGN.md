@@ -58,7 +58,7 @@ subagents, skills, commands, workflows, statusline**.
    ┌─────────────────────────────────────────────┐
    │  MCP "kitchen" server (bundled, stdio)      │
    │  folder_desc · batch_digest · notes ·       │
-   │  run_tests                                  │
+   │  run_tests · trace                          │
    └─────────────────────────────────────────────┘
               ▲
    ┌──────────┴──────────────────────────────────┐
@@ -83,7 +83,10 @@ spend down; both at once is the point.
 
 - **agents/** — `scout` (haiku, read-only, digest contract), `line-cook`
   (implementation, background-capable), `expeditor` (verification, compacted
-  reports). Plugin agents can't carry `hooks`/`mcpServers`/`permissionMode`
+  reports), `researcher` (one angle of an external question), `sous-chef`
+  (sonnet; behavior analyst: reads transcripts and telemetry, names the mechanism
+  behind a bad or costly run, proposes the smallest fix and its test; edits
+  only when ticketed, and only in this repo). Plugin agents can't carry `hooks`/`mcpServers`/`permissionMode`
   (ignored by design); they inherit the session's MCP tools, which is all we need.
 - **skills/** — `mise-en-place` (the methodology: batch discipline, 3-turn floor,
   notes contract, act-once-you-know-enough), `brigade` (delegation playbook + digest

@@ -37445,6 +37445,8 @@ function traceTranscript(file2, who, pricing = DEFAULTS.pricing) {
   const calls = [];
   const byUseId = /* @__PURE__ */ new Map();
   const found = { text: null, handback: null, promptMax: 0 };
+  const responseOf = /* @__PURE__ */ new Map();
+  let responseCount = 0;
   readFileSync5(file2, "utf8").split("\n").forEach((raw, i) => {
     if (!raw) return;
     let obj;
@@ -37457,10 +37459,16 @@ function traceTranscript(file2, who, pricing = DEFAULTS.pricing) {
     const msg = obj?.message;
     if (msg?.usage && typeof msg.usage === "object") found.promptMax = Math.max(found.promptMax, promptTokens(msg.usage));
     if (!Array.isArray(msg?.content)) return;
+    let response = 0;
+    if (msg.role === "assistant") {
+      const known = typeof msg.id === "string" ? responseOf.get(msg.id) : void 0;
+      response = known ?? ++responseCount;
+      if (typeof msg.id === "string") responseOf.set(msg.id, response);
+    }
     for (const b of msg.content) {
       if (b?.type === "tool_use") {
         if (typeof b.id === "string" && byUseId.has(b.id)) continue;
-        const call = { line: i + 1, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
+        const call = { line: i + 1, response, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
         calls.push(call);
         if (typeof b.id === "string") byUseId.set(b.id, call);
         if (call.name === "SubagentHandback" && typeof b.input?.message === "string") found.handback = { line: i + 1, text: b.input.message };
@@ -37564,7 +37572,10 @@ function describe3(a) {
   for (const c of a.calls) counts[c.name] = (counts[c.name] ?? 0) + 1;
   const byCount = Object.entries(counts).sort((x, y) => y[1] - x[1]);
   const errors = a.calls.filter((c) => c.error);
-  out.push(`  calls ${a.calls.length}${byCount.length ? `: ${byCount.slice(0, 8).map(([n, c]) => `${n} ${c}`).join(", ")}${byCount.length > 8 ? ", \u2026" : ""}` : ""}` + (errors.length ? ` \xB7 ${errors.length} errors (${lineList(errors.map((c) => c.line))})` : ""));
+  const perResponse = /* @__PURE__ */ new Map();
+  for (const c of a.calls) perResponse.set(c.response, (perResponse.get(c.response) ?? 0) + 1);
+  const batching = perResponse.size ? ` over ${perResponse.size} responses (up to ${Math.max(...perResponse.values())} in one)` : "";
+  out.push(`  calls ${a.calls.length}${batching}${byCount.length ? `: ${byCount.slice(0, 8).map(([n, c]) => `${n} ${c}`).join(", ")}${byCount.length > 8 ? ", \u2026" : ""}` : ""}` + (errors.length ? ` \xB7 ${errors.length} errors (${lineList(errors.map((c) => c.line))})` : ""));
   const groups = /* @__PURE__ */ new Map();
   for (const c of a.calls) {
     const key = hashCall(c.name, c.input);
@@ -37613,16 +37624,16 @@ function renderAgent(s, agent) {
   const needle = agent.toLowerCase();
   const a = s.agents.find((x) => x.id.toLowerCase().startsWith(needle)) ?? s.agents.find((x) => x.type.toLowerCase().includes(needle));
   if (!a) return `error: no agent matching "${agent}" in session ${s.sessionId}. Agents: ${s.agents.map((x) => `${x.id} (${x.type})`).join(", ")}`;
-  const row = (c) => `L${c.line} ${c.name} ${target(c)} \u2192 ${c.resultChars ? `${k(c.resultChars)} chars` : "no result recorded"}${c.error ? " ERROR" : ""}`;
+  const row = (c) => `#${c.response} L${c.line} ${c.name} ${target(c)} \u2192 ${c.resultChars ? `${k(c.resultChars)} chars` : "no result recorded"}${c.error ? " ERROR" : ""}`;
   const over = a.calls.length > TIMELINE_HEAD + TIMELINE_TAIL;
   const rows = over ? [...a.calls.slice(0, TIMELINE_HEAD).map(row), `\u2026 ${a.calls.length - TIMELINE_HEAD - TIMELINE_TAIL} calls omitted \u2026`, ...a.calls.slice(-TIMELINE_TAIL).map(row)] : a.calls.map(row);
-  return [...describe3(a), "timeline:", ...rows, fileNote(s)].join("\n");
+  return [...describe3(a), "timeline (#n is the API response; calls sharing a number went out together in one round trip):", ...rows, fileNote(s)].join("\n");
 }
 
 // src/mcp/server.ts
 var cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 var cfg = loadConfig(cwd);
-var VERSION = true ? "0.6.1" : "0.0.0-dev";
+var VERSION = true ? "0.6.2" : "0.0.0-dev";
 var server = new McpServer({ name: "yeschef", version: VERSION });
 function text(s) {
   return { content: [{ type: "text", text: s }] };
@@ -37718,7 +37729,7 @@ ${r.text}`);
 );
 server.tool(
   "trace",
-  "Digest of how the agents in one Claude Code session behaved, read from its transcripts. For the main conversation and each subagent it gives the model, API responses, largest prompt, output tokens and estimated cost; tool calls by name; errors; identical calls that were repeated; files read more than once; whole-file reads that returned over 8K chars; the three largest tool results; and the size and first line of the final message. Each carries its transcript line number (L<n>), so a finding can cite it. It also counts the YesChef telemetry events logged for the session. With agent it returns that one agent's calls in order instead (the first 100 and last 30 when there are more). It returns no tool-result contents: read the cited line for those. Costs are estimates, not billing data. Without session it takes the project's most recently written transcript, which is normally the current session.",
+  "Digest of how the agents in one Claude Code session behaved, read from its transcripts. For the main conversation and each subagent it gives the model, API responses, largest prompt, output tokens and estimated cost; tool calls by name; errors; identical calls that were repeated; files read more than once; whole-file reads that returned over 8K chars; the three largest tool results; and the size and first line of the final message. Each carries its transcript line number (L<n>), so a finding can cite it. It also counts the YesChef telemetry events logged for the session. With agent it returns that one agent's calls in order instead (the first 100 and last 30 when there are more), each marked #n for the API response that made it: calls sharing a number were sent together in one round trip. It returns no tool-result contents: read the cited line for those. Costs are estimates, not billing data. Without session it takes the project's most recently written transcript, which is normally the current session.",
   {
     session: external_exports.string().optional().describe("Session id or id prefix, or the full path of a .jsonl transcript (default: the most recently written one for this project)"),
     agent: external_exports.string().optional().describe("'main', a subagent id prefix, or part of an agent type such as 'scout': return that agent's call timeline")

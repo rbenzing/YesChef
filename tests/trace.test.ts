@@ -157,7 +157,7 @@ describe("rendering the digest", () => {
     const text = renderSession(traceSession(transcript, cwd));
     expect(text).toContain(`session ${SESSION} · 2 agents · 7 API responses`);
     expect(text).toContain("telemetry: compacted 2, stop-blocked 1");
-    expect(text).toContain("calls 4: Read 2, Grep 1, Bash 1 · 1 errors (L9)");
+    expect(text).toContain("calls 4 over 3 responses (up to 2 in one): Read 2, Grep 1, Bash 1 · 1 errors (L9)");
     expect(text).toContain("identical calls repeated: Read src/app.ts ×2 (L3)");
     expect(text).toContain("files read more than once: src/app.ts ×2 · whole-file reads over 8.0K chars: 2 (L3, L7)");
     expect(text).toContain("largest results: Read 9.0K chars (L3)");
@@ -179,6 +179,17 @@ describe("rendering the digest", () => {
     expect(timeline).toContain("L3 SubagentHandback");
     expect(renderAgent(traced, "abc")).toBe(timeline);
     expect(renderAgent(traced, "main")).toContain("L9 Bash npm test → 6 chars ERROR");
+  });
+  // Eleven edits sent in one response are one round trip; eleven responses with one
+  // edit each are eleven. Line numbers alone cannot tell them apart.
+  it("numbers each call by the response that made it, so a parallel batch reads as one turn", () => {
+    const traced = traceSession(transcript, cwd);
+    expect(traced.agents[0]!.calls.map((c) => [c.response, c.name])).toEqual([[1, "Read"], [1, "Grep"], [2, "Read"], [3, "Bash"]]);
+    const timeline = renderAgent(traced, "main");
+    expect(timeline).toContain("#1 L3 Read src/app.ts");
+    expect(timeline).toContain("#1 L4 Grep TODO");
+    expect(timeline).toContain("#2 L7 Read src/app.ts");
+    expect(timeline).toContain("calls sharing a number went out together");
   });
   it("names the agents it does have when asked for one it does not", () => {
     expect(renderAgent(traceSession(transcript, cwd), "line-cook")).toContain("Agents: main (chef), abc123 (yeschef:scout)");

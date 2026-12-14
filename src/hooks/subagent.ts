@@ -5,6 +5,13 @@ const input = readHookInput();
 const cwd = input.cwd ?? process.cwd();
 const sessionId = input.session_id ?? "unknown";
 
+// Claude Code also fires SubagentStop with no agent type about a second after each
+// main-turn stop, with no SubagentStart before it: something internal to the turn,
+// not a delegation. Counting it reported a brigade run per turn, pulled the active
+// count down under a real running agent, and reset the stall counter on no progress.
+const agent = input.agent_type ?? input.subagent_type;
+if (!agent) emitNothing();
+
 try {
   const state = loadState(cwd, sessionId);
   if ((input.hook_event_name ?? "") === "SubagentStart") {
@@ -17,7 +24,7 @@ try {
   }
   saveState(cwd, sessionId, state);
   if (loadConfig(cwd).telemetry.enabled) {
-    logEvent(cwd, sessionId, (input.hook_event_name ?? "subagent").toLowerCase(), { agent: input.agent_type ?? input.subagent_type ?? "unknown" });
+    logEvent(cwd, sessionId, (input.hook_event_name ?? "subagent").toLowerCase(), { agent });
   }
 } catch { /* counters only */ }
 emitNothing();

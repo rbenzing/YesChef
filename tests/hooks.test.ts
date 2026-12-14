@@ -291,11 +291,11 @@ describe("user-prompt budget thresholds", () => {
 
 describe("subagent brigade counters", () => {
   it("counts start/stop, resets stall accounting, and un-trips paralysis on a finished delegation", () => {
-    runHook("subagent.mjs", { hook_event_name: "SubagentStart" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout" });
     expect(readState().brigade).toEqual({ active: 1, finished: 0 });
     // simulate a paralysis-tripped kitchen mid-delegation
     writeFileSync(statePathOf(), JSON.stringify({ ...readState(), paralysisTripped: true, progresslessCalls: 30 }));
-    runHook("subagent.mjs", { hook_event_name: "SubagentStop" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:scout" });
     const s = readState();
     expect(s.brigade).toEqual({ active: 0, finished: 1 });
     expect(s.progresslessCalls).toBe(0);
@@ -304,8 +304,23 @@ describe("subagent brigade counters", () => {
     expect(s.paralysisTripped).toBe(false);
   });
   it("never drives the active count below zero on an orphan stop", () => {
-    runHook("subagent.mjs", { hook_event_name: "SubagentStop" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:scout" });
     expect(readState().brigade).toEqual({ active: 0, finished: 1 });
+  });
+  // Claude Code fires SubagentStop with no agent type after each main turn. It is
+  // not a delegation, so it must not touch the counters, the stall state or the log.
+  it("ignores a stop that names no agent", () => {
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout" });
+    writeFileSync(statePathOf(), JSON.stringify({ ...readState(), paralysisTripped: true, progresslessCalls: 30 }));
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "" });
+    const s = readState();
+    expect(s.brigade).toEqual({ active: 1, finished: 0 });   // the scout is still running
+    expect(s.progresslessCalls).toBe(30);
+    expect(s.paralysisTripped).toBe(true);
+    const log = readFileSync(join(home, "logs", `${slug(cwd)}.jsonl`), "utf8");
+    expect(log.match(/"subagentstop"/g)).toBeNull();
+    expect(log.match(/"subagentstart"/g)).toHaveLength(1);
   });
 });
 
@@ -340,7 +355,8 @@ describe("report and 86 CLIs", () => {
       { session: "s1", event: "compacted", savedChars: 4000 },
       { session: "s1", event: "loop-blocked" },
       { session: "s1", event: "dup-read-blocked" },
-      { session: "s1", event: "subagentstop" },
+      { session: "s1", event: "subagentstop", agent: "yeschef:scout" },
+      { session: "s1", event: "subagentstop", agent: "" },   // pre-0.6.2 noise: one per main turn, not a brigade run
       { session: "s1", event: "session-end", estCostUSD: 1.25 },
     ].map((e) => JSON.stringify(e)).join("\n") + "\n");
     const out = runCli("report.mjs");

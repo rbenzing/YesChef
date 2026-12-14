@@ -199,6 +199,8 @@ function logEvent(cwd2, sessionId2, event, data = {}) {
 var input = readHookInput();
 var cwd = input.cwd ?? process.cwd();
 var sessionId = input.session_id ?? "unknown";
+var agent = input.agent_type ?? input.subagent_type;
+if (!agent) emitNothing();
 try {
   const state = loadState(cwd, sessionId);
   if ((input.hook_event_name ?? "") === "SubagentStart") {
@@ -211,7 +213,7 @@ try {
   }
   saveState(cwd, sessionId, state);
   if (loadConfig(cwd).telemetry.enabled) {
-    logEvent(cwd, sessionId, (input.hook_event_name ?? "subagent").toLowerCase(), { agent: input.agent_type ?? input.subagent_type ?? "unknown" });
+    logEvent(cwd, sessionId, (input.hook_event_name ?? "subagent").toLowerCase(), { agent });
   }
 } catch {
 }

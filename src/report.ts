@@ -79,7 +79,9 @@ lines.forEach((line, index) => {
     case "pre-compact": case "post-compact": t.ctxCompactions++; break;
     case "paralysis-tripped": t.paralysis++; break;
     case "stop-blocked": t.stopBlocks++; if (e.testsFailing) t.stopBlocksRed++; break;
-    case "subagentstop": t.brigade++; bump(t.brigadeByAgent, e.agent); break;
+    // Logs written before 0.6.2 hold stop events with no agent name: one per main
+    // turn, fired by Claude Code itself. Those were never brigade runs.
+    case "subagentstop": if (e.agent) { t.brigade++; bump(t.brigadeByAgent, e.agent); } break;
     case "session-end": {
       // Re-inserting keeps the map ordered by each session's LATEST end.
       const key = typeof e.session === "string" && e.session ? e.session : `#${index}`;

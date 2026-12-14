@@ -10,6 +10,7 @@ import { DEFAULTS, costOfBuckets, hashCall, promptTokens, readUsageOfFile, telem
 
 export interface ToolCall {
   line: number;          // 1-based line of the tool_use block in the transcript
+  response: number;      // ordinal of the API response that made it; calls sharing one were sent together
   name: string;
   input: any;
   resultChars: number;   // size of the tool result's text; 0 when none was recorded
@@ -91,6 +92,10 @@ export function traceTranscript(
   const calls: ToolCall[] = [];
   const byUseId = new Map<string, ToolCall>();
   const found: { text: AgentTrace["final"]; handback: AgentTrace["final"]; promptMax: number } = { text: null, handback: null, promptMax: 0 };
+  // A response is written as several lines sharing one message id. Numbering them
+  // tells a batch of parallel calls (one round trip) from a run of separate turns.
+  const responseOf = new Map<string, number>();
+  let responseCount = 0;
   readFileSync(file, "utf8").split("\n").forEach((raw, i) => {
     if (!raw) return;
     let obj: any;
@@ -101,10 +106,16 @@ export function traceTranscript(
     const msg = obj?.message;
     if (msg?.usage && typeof msg.usage === "object") found.promptMax = Math.max(found.promptMax, promptTokens(msg.usage));
     if (!Array.isArray(msg?.content)) return;
+    let response = 0;
+    if (msg.role === "assistant") {
+      const known = typeof msg.id === "string" ? responseOf.get(msg.id) : undefined;
+      response = known ?? ++responseCount;   // a line without an id is its own response
+      if (typeof msg.id === "string") responseOf.set(msg.id, response);
+    }
     for (const b of msg.content) {
       if (b?.type === "tool_use") {
         if (typeof b.id === "string" && byUseId.has(b.id)) continue;   // one call per tool_use id, however often it is logged
-        const call: ToolCall = { line: i + 1, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
+        const call: ToolCall = { line: i + 1, response, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
         calls.push(call);
         if (typeof b.id === "string") byUseId.set(b.id, call);
         // A subagent that hands back through the tool puts its report in the call, not in a text block.
@@ -202,7 +213,10 @@ function describe(a: AgentTrace): string[] {
   for (const c of a.calls) counts[c.name] = (counts[c.name] ?? 0) + 1;
   const byCount = Object.entries(counts).sort((x, y) => y[1] - x[1]);
   const errors = a.calls.filter((c) => c.error);
-  out.push(`  calls ${a.calls.length}${byCount.length ? `: ${byCount.slice(0, 8).map(([n, c]) => `${n} ${c}`).join(", ")}${byCount.length > 8 ? ", …" : ""}` : ""}` +
+  const perResponse = new Map<number, number>();
+  for (const c of a.calls) perResponse.set(c.response, (perResponse.get(c.response) ?? 0) + 1);
+  const batching = perResponse.size ? ` over ${perResponse.size} responses (up to ${Math.max(...perResponse.values())} in one)` : "";
+  out.push(`  calls ${a.calls.length}${batching}${byCount.length ? `: ${byCount.slice(0, 8).map(([n, c]) => `${n} ${c}`).join(", ")}${byCount.length > 8 ? ", …" : ""}` : ""}` +
     (errors.length ? ` · ${errors.length} errors (${lineList(errors.map((c) => c.line))})` : ""));
 
   const groups = new Map<string, ToolCall[]>();
@@ -263,10 +277,10 @@ export function renderAgent(s: SessionTrace, agent: string): string {
   const needle = agent.toLowerCase();
   const a = s.agents.find((x) => x.id.toLowerCase().startsWith(needle)) ?? s.agents.find((x) => x.type.toLowerCase().includes(needle));
   if (!a) return `error: no agent matching "${agent}" in session ${s.sessionId}. Agents: ${s.agents.map((x) => `${x.id} (${x.type})`).join(", ")}`;
-  const row = (c: ToolCall) => `L${c.line} ${c.name} ${target(c)} → ${c.resultChars ? `${k(c.resultChars)} chars` : "no result recorded"}${c.error ? " ERROR" : ""}`;
+  const row = (c: ToolCall) => `#${c.response} L${c.line} ${c.name} ${target(c)} → ${c.resultChars ? `${k(c.resultChars)} chars` : "no result recorded"}${c.error ? " ERROR" : ""}`;
   const over = a.calls.length > TIMELINE_HEAD + TIMELINE_TAIL;
   const rows = over
     ? [...a.calls.slice(0, TIMELINE_HEAD).map(row), `… ${a.calls.length - TIMELINE_HEAD - TIMELINE_TAIL} calls omitted …`, ...a.calls.slice(-TIMELINE_TAIL).map(row)]
     : a.calls.map(row);
-  return [...describe(a), "timeline:", ...rows, fileNote(s)].join("\n");
+  return [...describe(a), "timeline (#n is the API response; calls sharing a number went out together in one round trip):", ...rows, fileNote(s)].join("\n");
 }

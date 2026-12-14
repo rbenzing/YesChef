@@ -223,9 +223,13 @@ lines.forEach((line, index) => {
       t.stopBlocks++;
       if (e.testsFailing) t.stopBlocksRed++;
       break;
+    // Logs written before 0.6.2 hold stop events with no agent name: one per main
+    // turn, fired by Claude Code itself. Those were never brigade runs.
     case "subagentstop":
-      t.brigade++;
-      bump(t.brigadeByAgent, e.agent);
+      if (e.agent) {
+        t.brigade++;
+        bump(t.brigadeByAgent, e.agent);
+      }
       break;
     case "session-end": {
       const key = typeof e.session === "string" && e.session ? e.session : `#${index}`;

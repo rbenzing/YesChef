@@ -39,8 +39,11 @@ These files are large, and reading one whole costs more than the waste you are
 hunting. Start with `mcp__plugin_yeschef_yeschef__trace`: one call digests a
 session into each agent's model, cost, calls, repeats, re-reads, largest results
 and final-message size, with the transcript line (`L<n>`) to cite, and `agent`
-gives one agent's calls in order. Go to the files only for what the digest cannot
-show: what a result contained, what a brief said, what a report claimed.
+gives one agent's calls in order. In that timeline `#n` is the API response a
+call belongs to: calls sharing a number went out together and cost one round
+trip, so judge turn overhead by responses, not by calls. Go to the files only for
+what the digest cannot show: what a result contained, what a brief said, what a
+report claimed.
 
 A transcript line is not a small unit: one line holding a tool result can run to
 tens of thousands of tokens. Pull the fields you need out with Grep, matching only

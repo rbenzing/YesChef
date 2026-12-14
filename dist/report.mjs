@@ -166,12 +166,13 @@ var bump = (m, k) => {
 };
 var lines = readFileSync2(logPath, "utf8").split("\n").filter(Boolean).slice(-5e3);
 var lastSession = "";
-for (const line of lines) {
+var sessionEnds = /* @__PURE__ */ new Map();
+lines.forEach((line, index) => {
   let e;
   try {
     e = JSON.parse(line);
   } catch {
-    continue;
+    return;
   }
   const ts = e.ts ? Date.parse(e.ts) : NaN;
   if (!Number.isNaN(ts)) {
@@ -226,37 +227,43 @@ for (const line of lines) {
       t.brigade++;
       bump(t.brigadeByAgent, e.agent);
       break;
-    case "session-end":
-      if (typeof e.estCostUSD === "number") {
-        t.estCost += e.estCostUSD;
-        t.costSessions++;
-      }
-      if (e.perModel && typeof e.perModel === "object") {
-        t.modelCostSessions++;
-        for (const [model, mu] of Object.entries(e.perModel)) {
-          const g = t.modelUsage[model] ?? (t.modelUsage[model] = { inTok: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, out: 0, turns: 0, cost: 0 });
-          g.inTok += mu.inTok ?? 0;
-          g.cacheRead += mu.cacheRead ?? 0;
-          g.cacheWrite += mu.cacheWrite ?? 0;
-          g.cacheWrite1h += mu.cacheWrite1h ?? 0;
-          g.out += mu.out ?? 0;
-          g.turns += mu.turns ?? 0;
-          g.cost += mu.costUSD ?? 0;
-        }
-      }
-      if (e.tiers && typeof e.tiers === "object") {
-        t.tierSessions++;
-        for (const k of ["topMain", "topSide", "cheapMain", "cheapSide"]) {
-          t.tiers[k] += e.tiers[k] ?? 0;
-        }
-      }
-      if (typeof e.turns === "number") {
-        t.turns += e.turns;
-        t.turnSessions++;
-      }
-      if (typeof e.contextTokens === "number") t.ctxTokensLast = e.contextTokens;
+    case "session-end": {
+      const key = typeof e.session === "string" && e.session ? e.session : `#${index}`;
+      sessionEnds.delete(key);
+      sessionEnds.set(key, e);
       break;
+    }
   }
+});
+for (const e of sessionEnds.values()) {
+  if (typeof e.estCostUSD === "number") {
+    t.estCost += e.estCostUSD;
+    t.costSessions++;
+  }
+  if (e.perModel && typeof e.perModel === "object") {
+    t.modelCostSessions++;
+    for (const [model, mu] of Object.entries(e.perModel)) {
+      const g = t.modelUsage[model] ?? (t.modelUsage[model] = { inTok: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, out: 0, turns: 0, cost: 0 });
+      g.inTok += mu.inTok ?? 0;
+      g.cacheRead += mu.cacheRead ?? 0;
+      g.cacheWrite += mu.cacheWrite ?? 0;
+      g.cacheWrite1h += mu.cacheWrite1h ?? 0;
+      g.out += mu.out ?? 0;
+      g.turns += mu.turns ?? 0;
+      g.cost += mu.costUSD ?? 0;
+    }
+  }
+  if (e.tiers && typeof e.tiers === "object") {
+    t.tierSessions++;
+    for (const k of ["topMain", "topSide", "cheapMain", "cheapSide"]) {
+      t.tiers[k] += e.tiers[k] ?? 0;
+    }
+  }
+  if (typeof e.turns === "number") {
+    t.turns += e.turns;
+    t.turnSessions++;
+  }
+  if (typeof e.contextTokens === "number") t.ctxTokensLast = e.contextTokens;
 }
 t.ctxCompactions = Math.ceil(t.ctxCompactions / 2);
 var estTokens = Math.round(t.savedChars / 4);

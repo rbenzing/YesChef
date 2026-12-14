@@ -361,6 +361,27 @@ describe("report and 86 CLIs", () => {
     expect(out).toContain("800");   // 700 + 100 on the frontier model
     expect(out).toMatch(/20(.0)?%/); // 200 of 1000 tokens delegated to a cheaper tier
   });
+  // session-end is logged each time a session ends, with totals for the whole session
+  // so far. A resumed session must be counted at its latest total, not once per end.
+  it("report counts a resumed session once, at its latest totals", () => {
+    mkdirSync(join(home, "logs"), { recursive: true });
+    const end = (session: string, cost: number, turns: number, top: number) => ({
+      session, event: "session-end", estCostUSD: cost, turns, contextTokens: top,
+      perModel: { "claude-opus-5-5": { inTok: top, cacheRead: 0, cacheWrite: 0, out: 0, turns, costUSD: cost } },
+      tiers: { topMain: top, topSide: 0, cheapMain: 0, cheapSide: 0 },
+    });
+    writeFileSync(join(home, "logs", `${slug(cwd)}.jsonl`), [
+      end("resumed", 2, 3, 1000),
+      end("other", 1, 1, 500),
+      end("resumed", 5, 8, 4000),   // the same session, ended again after more work
+    ].map((e) => JSON.stringify(e)).join("\n") + "\n");
+    const out = runCli("report.mjs");
+    expect(out).toContain("est. cost (last 2 ended session(s)): $6.00 total, $3.00 avg/session");   // 5 + 1, not 2 + 1 + 5
+    expect(out).toContain("turns (last 2 ended session(s)): 9 total");                               // 8 + 1
+    expect(out).toMatch(/claude-opus-5-5\s+\$6\.00/);
+    expect(out).toMatch(/top-tier tokens\s*:\s*4,500/);                                              // 4000 + 500
+    expect(out).toMatch(/latest session context\s*:\s*~4,000 tokens/);                               // the most recent end
+  });
   it("report survives a project with no telemetry", () => {
     expect(runCli("report.mjs")).toContain("No telemetry yet");
   });

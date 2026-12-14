@@ -95,11 +95,15 @@ export function traceTranscript(
     if (!raw) return;
     let obj: any;
     try { obj = JSON.parse(raw); } catch { return; }   // a line still being written
+    // Only conversation lines count. Claude Code also logs bookkeeping lines, and its
+    // "api-request-blob" lines carry a second copy of turns already written above.
+    if (obj?.type !== undefined && obj.type !== "assistant" && obj.type !== "user") return;
     const msg = obj?.message;
     if (msg?.usage && typeof msg.usage === "object") found.promptMax = Math.max(found.promptMax, promptTokens(msg.usage));
     if (!Array.isArray(msg?.content)) return;
     for (const b of msg.content) {
       if (b?.type === "tool_use") {
+        if (typeof b.id === "string" && byUseId.has(b.id)) continue;   // one call per tool_use id, however often it is logged
         const call: ToolCall = { line: i + 1, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
         calls.push(call);
         if (typeof b.id === "string") byUseId.set(b.id, call);

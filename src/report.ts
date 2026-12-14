@@ -52,9 +52,13 @@ const bump = (m: Record<string, number>, k: string | undefined) => { if (k) m[k]
 
 const lines = readFileSync(logPath, "utf8").split("\n").filter(Boolean).slice(-5000);
 let lastSession = "";
-for (const line of lines) {
+// A session logs session-end every time it ends, so a resumed session has several,
+// and each carries totals for the WHOLE session so far. Only the latest one counts;
+// adding them all would bill the earlier part of the session again on every resume.
+const sessionEnds = new Map<string, any>();
+lines.forEach((line, index) => {
   let e: any;
-  try { e = JSON.parse(line); } catch { continue; }
+  try { e = JSON.parse(line); } catch { return; }
   const ts = e.ts ? Date.parse(e.ts) : NaN;
   if (!Number.isNaN(ts)) { if (t.firstTs === null || ts < t.firstTs) t.firstTs = ts; if (t.lastTs === null || ts > t.lastTs) t.lastTs = ts; }
   if (e.session && e.session !== "mcp") { t.sessions.add(e.session); lastSession = e.session; }
@@ -76,27 +80,35 @@ for (const line of lines) {
     case "paralysis-tripped": t.paralysis++; break;
     case "stop-blocked": t.stopBlocks++; if (e.testsFailing) t.stopBlocksRed++; break;
     case "subagentstop": t.brigade++; bump(t.brigadeByAgent, e.agent); break;
-    case "session-end":
-      if (typeof e.estCostUSD === "number") { t.estCost += e.estCostUSD; t.costSessions++; }
-      if (e.perModel && typeof e.perModel === "object") {
-        t.modelCostSessions++;
-        for (const [model, mu] of Object.entries<any>(e.perModel)) {
-          const g = t.modelUsage[model] ?? (t.modelUsage[model] = { inTok: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, out: 0, turns: 0, cost: 0 });
-          g.inTok += mu.inTok ?? 0; g.cacheRead += mu.cacheRead ?? 0; g.cacheWrite += mu.cacheWrite ?? 0;
-          g.cacheWrite1h += mu.cacheWrite1h ?? 0;
-          g.out += mu.out ?? 0; g.turns += mu.turns ?? 0; g.cost += mu.costUSD ?? 0;
-        }
-      }
-      if (e.tiers && typeof e.tiers === "object") {
-        t.tierSessions++;
-        for (const k of ["topMain", "topSide", "cheapMain", "cheapSide"] as const) {
-          t.tiers[k] += e.tiers[k] ?? 0;
-        }
-      }
-      if (typeof e.turns === "number") { t.turns += e.turns; t.turnSessions++; }
-      if (typeof e.contextTokens === "number") t.ctxTokensLast = e.contextTokens;
+    case "session-end": {
+      // Re-inserting keeps the map ordered by each session's LATEST end.
+      const key = typeof e.session === "string" && e.session ? e.session : `#${index}`;
+      sessionEnds.delete(key);
+      sessionEnds.set(key, e);
       break;
+    }
   }
+});
+
+for (const e of sessionEnds.values()) {
+  if (typeof e.estCostUSD === "number") { t.estCost += e.estCostUSD; t.costSessions++; }
+  if (e.perModel && typeof e.perModel === "object") {
+    t.modelCostSessions++;
+    for (const [model, mu] of Object.entries<any>(e.perModel)) {
+      const g = t.modelUsage[model] ?? (t.modelUsage[model] = { inTok: 0, cacheRead: 0, cacheWrite: 0, cacheWrite1h: 0, out: 0, turns: 0, cost: 0 });
+      g.inTok += mu.inTok ?? 0; g.cacheRead += mu.cacheRead ?? 0; g.cacheWrite += mu.cacheWrite ?? 0;
+      g.cacheWrite1h += mu.cacheWrite1h ?? 0;
+      g.out += mu.out ?? 0; g.turns += mu.turns ?? 0; g.cost += mu.costUSD ?? 0;
+    }
+  }
+  if (e.tiers && typeof e.tiers === "object") {
+    t.tierSessions++;
+    for (const k of ["topMain", "topSide", "cheapMain", "cheapSide"] as const) {
+      t.tiers[k] += e.tiers[k] ?? 0;
+    }
+  }
+  if (typeof e.turns === "number") { t.turns += e.turns; t.turnSessions++; }
+  if (typeof e.contextTokens === "number") t.ctxTokensLast = e.contextTokens;
 }
 
 // pre/post-compact fire as a pair per compaction event; report the pair count.

@@ -118,6 +118,33 @@ describe("tracing a session", () => {
   it("counts only this session's telemetry events", () => {
     expect(traceSession(transcript, cwd).events).toEqual({ compacted: 2, "stop-blocked": 1 });
   });
+  // Claude Code logs a second copy of turns it has already written, as
+  // "api-request-blob" lines with no message id. Counting them doubled every call
+  // and made each one look like an identical repeat with no result.
+  it("counts a call once when the transcript logs its turn a second time", () => {
+    const file = join(root, "blobs.jsonl");
+    const read = toolUse("t1", "Read", { file_path: "C:\\proj\\a.ts" });
+    writeFileSync(file, [
+      assistant("msg_1", "claude-opus-5-5", usage(100, 10), read),
+      result("t1", "contents"),
+      JSON.stringify({ type: "api-request-blob", message: { role: "assistant", content: [{ type: "text", text: "a copy" }, read] } }),
+      JSON.stringify({ type: "api-request-blob", message: { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "contents" }] } }),
+      JSON.stringify({ type: "attachment", attachment: { type: "hook_success" } }),
+      assistant("msg_2", "claude-opus-5-5", usage(200, 10), { type: "text", text: "DONE" }),
+      JSON.stringify({ type: "api-request-blob", message: { role: "assistant", content: [{ type: "text", text: "a later copy" }] } }),
+    ].join("\n") + "\n");
+    const a = traceTranscript(file, { id: "main", type: "chef" });
+    expect(a.calls.map((c) => [c.line, c.name, c.resultChars])).toEqual([[1, "Read", 8]]);
+    expect(a.final).toEqual({ line: 6, text: "DONE" });
+    expect(renderAgent({ sessionId: "s", file, agents: [a], events: {} }, "main")).not.toContain("identical calls repeated");
+  });
+  // Even among conversation lines, a tool_use id is one call.
+  it("counts a tool_use id once if a conversation line repeats it", () => {
+    const file = join(root, "repeat-id.jsonl");
+    const grep = toolUse("g1", "Grep", { pattern: "x" });
+    writeFileSync(file, [assistant("m1", "claude-opus-5-5", usage(10, 1), grep), assistant("m1", "claude-opus-5-5", usage(10, 1), grep)].join("\n") + "\n");
+    expect(traceTranscript(file, { id: "main", type: "chef" }).calls).toHaveLength(1);
+  });
   it("survives a transcript whose last line is still being written", () => {
     const partial = join(root, "partial.jsonl");
     writeFileSync(partial, assistant("m", "claude-opus-5-5", usage(10, 1), toolUse("a", "Glob", { pattern: "*.ts" })) + '\n{"type":"assist');

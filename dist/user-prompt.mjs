@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -148,13 +148,15 @@ var EMPTY_STATE = {
   failures: {},
   progresslessCalls: 0,
   paralysisTripped: false,
+  agentStall: {},
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
   brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
-  compactRecoveryPending: false
+  compactRecoveryPending: false,
+  reseededAt: 0
 };
 function statePath(cwd2, sessionId2) {
   return join(ensureDir(stateDir(cwd2)), `${sessionId2.replace(/[^\w-]/g, "")}.json`);
@@ -191,6 +193,12 @@ function saveState(cwd2, sessionId2, s) {
   }
 }
 var RUNNING_MAX_AGE_MS = 6 * 36e5;
+function isTopTierModel(model) {
+  const m = (model ?? "").toLowerCase();
+  if (!m) return true;
+  return !/haiku|sonnet/.test(m);
+}
+var emptyTiers = () => ({ topMain: 0, topSide: 0, cheapMain: 0, cheapSide: 0 });
 function matchBySubstring(model, table) {
   const m = (model ?? "").toLowerCase();
   for (const key of Object.keys(table).sort((a, b) => b.length - a.length)) {
@@ -251,47 +259,52 @@ function usageTurns(lines) {
   }
   return turns;
 }
-var USAGE_TAIL_BYTES = 262144;
-function readUsage(transcriptPath, pricing = DEFAULTS.pricing) {
+function scanUsageInto(filePath, models, tiers, fromSubagentFile, pricing) {
+  let contextTokensLast = null;
+  const turns = usageTurns(readFileSync(filePath, "utf8").split("\n"));
+  for (const { obj, u } of turns) {
+    const model = billedModel(obj?.message?.model ?? obj?.model ?? "unknown", u, pricing);
+    const mu = models[model] ?? (models[model] = { ...emptyBuckets(), turns: 0 });
+    addUsage(mu, u);
+    mu.turns++;
+    const tok = promptTokens(u) + (u.output_tokens ?? 0);
+    const side = obj?.isSidechain === true || fromSubagentFile;
+    if (isTopTierModel(model)) {
+      if (side) tiers.topSide += tok;
+      else tiers.topMain += tok;
+    } else {
+      if (side) tiers.cheapSide += tok;
+      else tiers.cheapMain += tok;
+    }
+    contextTokensLast = promptTokens(u);
+  }
+  return { seen: turns.length > 0, contextTokensLast };
+}
+function readUsageByModel(transcriptPath, pricing = DEFAULTS.pricing) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
-  let fd = -1;
   try {
-    const size = statSync(transcriptPath).size;
-    const start = Math.max(0, size - USAGE_TAIL_BYTES);
-    const len = size - start;
-    const buf = Buffer.allocUnsafe(len);
-    fd = openSync(transcriptPath, "r");
-    let read = 0;
-    while (read < len) {
-      const n = readSync(fd, buf, read, len - read, start + read);
-      if (n <= 0) break;
-      read += n;
-    }
-    const turns = usageTurns(buf.toString("utf8", 0, read).split("\n"));
-    if (turns.length === 0) return null;
-    const buckets = emptyBuckets();
-    let model = null;
-    let contextTokens = 0;
-    for (const { obj, u } of turns) {
-      addUsage(buckets, u);
-      const turnModel = obj?.message?.model;
-      if (turnModel) model = billedModel(turnModel, u, pricing);
-      contextTokens = promptTokens(u);
-    }
-    return { contextTokens, buckets, model };
-  } catch {
-    return null;
-  } finally {
-    if (fd >= 0) {
-      try {
-        closeSync(fd);
-      } catch {
+    const models = {};
+    const tiers = emptyTiers();
+    const main = scanUsageInto(transcriptPath, models, tiers, false, pricing);
+    let seen = main.seen;
+    const subDir = join(transcriptPath.replace(/\.jsonl$/i, ""), "subagents");
+    if (existsSync(subDir)) {
+      for (const f of readdirSync(subDir)) {
+        if (!f.endsWith(".jsonl")) continue;
+        try {
+          if (scanUsageInto(join(subDir, f), models, tiers, true, pricing).seen) seen = true;
+        } catch {
+        }
       }
     }
+    if (!seen) return null;
+    return { models, contextTokensLast: main.contextTokensLast, tiers };
+  } catch {
+    return null;
   }
 }
-function estimateCostUSD(u, pricing = DEFAULTS.pricing) {
-  return costOfBuckets(u.buckets, u.model, pricing);
+function costOfModels(models, pricing = DEFAULTS.pricing) {
+  return Object.entries(models).reduce((sum, [model, mu]) => sum + costOfBuckets(mu, model, pricing), 0);
 }
 
 // src/lib/notes.ts
@@ -333,6 +346,8 @@ function splitSections(text) {
   }
   return out;
 }
+var GOAL_SET_RE = /^\(set (\d{4}-\d{2}-\d{2})\)$/;
+var today = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
 function openPlanItems(text) {
   const sections = splitSections(text);
   return (sections["plan"] ?? []).filter((l) => /^\s*-\s*\[ \]/.test(l)).map((l) => l.replace(/^\s*-\s*\[ \]\s*/, "").trim());
@@ -344,20 +359,25 @@ function compactRecoveryContext(cwd2) {
 ${summary}
 Full notes: mcp__plugin_yeschef_yeschef__notes(action:"read").`;
 }
-function notesSummary(cwd2, maxChars = 1200) {
+var clip = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
+function notesSummary(cwd2, maxChars = 1200, now = today()) {
   const text = readNotes(cwd2);
   const sections = splitSections(text);
-  const goal = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset")).join(" ");
+  const goalLines = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset"));
+  const setOn = goalLines.map((l) => GOAL_SET_RE.exec(l)?.[1]).find(Boolean);
+  const goal = goalLines.filter((l) => !GOAL_SET_RE.test(l)).join(" ");
   const open = openPlanItems(text);
-  const disc = (sections["discoveries"] ?? []).map((l) => l.trim()).filter(Boolean).slice(-5);
-  const parts = [
-    goal ? `Goal: ${goal}` : "",
+  const head = [
+    goal ? `Goal${setOn ? ` (set ${setOn})` : ""}: ${clip(goal, 300)}` : "",
+    // A goal outlives its work unless someone retires it, and every later session is handed it.
+    goal && !open.length && setOn !== now ? "No plan items are open: if the work has moved on, set the goal for what you are doing now." : "",
     open.length ? `Open plan items:
-${open.slice(0, 8).map((i) => `- [ ] ${i}`).join("\n")}` : "",
-    disc.length ? `Recent discoveries:
-${disc.map((d) => `- ${d}`).join("\n")}` : ""
+${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : ""
   ].filter(Boolean);
-  return parts.join("\n").slice(0, maxChars);
+  const disc = (sections["discoveries"] ?? []).map((l) => l.trim().replace(/^-\s+/, "")).filter(Boolean).slice(-5).map((d) => `- ${clip(d, 240)}`);
+  const render = () => [...head, ...disc.length ? ["Recent discoveries:", ...disc] : []].join("\n");
+  while (disc.length && render().length > maxChars) disc.shift();
+  return render();
 }
 
 // src/hooks/user-prompt.ts
@@ -380,9 +400,9 @@ try {
   saveState(cwd, sessionId, state);
   const usd = Number(cfg.budget.usd);
   if (Number.isFinite(usd) && usd > 0) {
-    const usage = readUsage(input.transcript_path, cfg.pricing);
+    const usage = readUsageByModel(input.transcript_path, cfg.pricing);
     if (usage) {
-      const est = estimateCostUSD(usage, cfg.pricing);
+      const est = costOfModels(usage.models, cfg.pricing);
       const frac = est / usd;
       if (frac >= cfg.budget.wrapUpAt) {
         parts.push(`[yeschef] BUDGET: ~$${est.toFixed(2)} of $${usd.toFixed(2)} (${Math.round(frac * 100)}%, estimated). Wrap up now: finish the current step only, update notes with a handoff, and stop.`);

@@ -4,7 +4,7 @@
 import { statSync as statSync2 } from "node:fs";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -151,13 +151,15 @@ var EMPTY_STATE = {
   failures: {},
   progresslessCalls: 0,
   paralysisTripped: false,
+  agentStall: {},
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
   brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
-  compactRecoveryPending: false
+  compactRecoveryPending: false,
+  reseededAt: 0
 };
 function statePath(cwd2, sessionId2) {
   return join(ensureDir(stateDir(cwd2)), `${sessionId2.replace(/[^\w-]/g, "")}.json`);
@@ -213,17 +215,25 @@ function hashCall(toolName, toolInput) {
 }
 
 // src/lib/loop.ts
+var callOf = (entry) => entry.split("#")[0];
+var resultOf = (entry) => entry.split("#")[1];
+function repeats(a, b) {
+  if (callOf(a) !== callOf(b)) return false;
+  const ra = resultOf(a), rb = resultOf(b);
+  return ra === void 0 || rb === void 0 || ra === rb;
+}
 function detectLoop(history, next, maxCycleSize, repeatsToBlock) {
   const seq = [...history, next];
   for (let k = 1; k <= maxCycleSize; k++) {
     if (seq.length < k * repeatsToBlock) continue;
     const tail = seq.slice(-k * repeatsToBlock);
-    const cycle = tail.slice(0, k).join("|");
     let ok = true;
-    for (let r = 1; r < repeatsToBlock; r++) {
-      if (tail.slice(r * k, (r + 1) * k).join("|") !== cycle) {
-        ok = false;
-        break;
+    for (let r = 1; r < repeatsToBlock && ok; r++) {
+      for (let j = 0; j < k; j++) {
+        if (!repeats(tail[j], tail[r * k + j])) {
+          ok = false;
+          break;
+        }
       }
     }
     if (ok) {
@@ -243,7 +253,7 @@ function pushOwnCall(history, scope2, entry, windowSize) {
   const cap = windowSize * MAX_CONTEXTS;
   return kept.length > cap ? kept.slice(kept.length - cap) : kept;
 }
-var LOOP_WARNING = (cycleSize, repeats) => `[yeschef] LoopWarning: this exact tool call completes a cycle of ${cycleSize} call(s) repeated ${repeats}x with no new information. Stop and change approach: re-read the last error fully, state what you expected vs. what happened in your mise notes, then try a DIFFERENT tool or different inputs. Do not reissue the same call.`;
+var LOOP_WARNING = (cycleSize, repeats2) => `[yeschef] LoopWarning: this exact tool call completes a cycle of ${cycleSize} call(s) repeated ${repeats2}x with no new information. Stop and change approach: re-read the last error fully, state what you expected vs. what happened in your mise notes, then try a DIFFERENT tool or different inputs. Do not reissue the same call.`;
 
 // src/hooks/pre-tool.ts
 var input = readHookInput();

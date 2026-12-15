@@ -1,5 +1,5 @@
 // SubagentStart/SubagentStop: brigade activity counters for the statusline & report.
-import { readHookInput, emitNothing, loadState, saveState, loadConfig, logEvent, markSubagent } from "../lib/core.js";
+import { readHookInput, emitNothing, loadState, saveState, loadConfig, logEvent, markSubagent, contextScope } from "../lib/core.js";
 
 const input = readHookInput();
 const cwd = input.cwd ?? process.cwd();
@@ -20,6 +20,7 @@ try {
   if (!starting) {
     const state = loadState(cwd, sessionId);
     state.brigade.finished += 1;
+    delete state.agentStall[contextScope(input)];   // its stall meter ends with it
     state.progresslessCalls = 0; // a finished delegation is progress
     state.paralysisTripped = false; // …and progress un-trips paralysis (as post-tool does), re-arming the stop guard
     saveState(cwd, sessionId, state);

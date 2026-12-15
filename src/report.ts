@@ -36,6 +36,9 @@ interface Tally {
   tierSessions: number;                // sessions that carried a tier split
   turns: number;                       // summed across ended sessions
   turnSessions: number;
+  toolCalls: number;                   // tool calls and API responses, over the sessions that logged both
+  responses: number;
+  batchSessions: number;
   ctxTokensLast: number | null;        // most recent session-end context size
   firstTs: number | null;
   lastTs: number | null;
@@ -45,7 +48,7 @@ const t: Tally = {
   compacted: 0, savedChars: 0, compactByKind: {}, ctxCompactions: 0, digestOps: 0, digestCalls: 0,
   tiers: { topMain: 0, topSide: 0, cheapMain: 0, cheapSide: 0 }, tierSessions: 0,
   paralysis: 0, stopBlocks: 0, stopBlocksRed: 0, brigade: 0, brigadeByAgent: {},
-  estCost: 0, costSessions: 0, modelUsage: {}, modelCostSessions: 0, turns: 0, turnSessions: 0, ctxTokensLast: null, firstTs: null, lastTs: null,
+  estCost: 0, costSessions: 0, modelUsage: {}, modelCostSessions: 0, turns: 0, turnSessions: 0, toolCalls: 0, responses: 0, batchSessions: 0, ctxTokensLast: null, firstTs: null, lastTs: null,
 };
 
 const bump = (m: Record<string, number>, k: string | undefined) => { if (k) m[k] = (m[k] ?? 0) + 1; };
@@ -110,6 +113,9 @@ for (const e of sessionEnds.values()) {
     }
   }
   if (typeof e.turns === "number") { t.turns += e.turns; t.turnSessions++; }
+  if (typeof e.toolCalls === "number" && typeof e.responses === "number" && e.responses > 0) {
+    t.toolCalls += e.toolCalls; t.responses += e.responses; t.batchSessions++;
+  }
   if (typeof e.contextTokens === "number") t.ctxTokensLast = e.contextTokens;
 }
 
@@ -149,6 +155,10 @@ console.log(`paralysis aborts       : ${t.paralysis}`);
 console.log(`premature stops caught : ${t.stopBlocks}` + (t.stopBlocksRed ? `  (${t.stopBlocksRed} with tests still failing)` : ""));
 console.log(`brigade runs finished  : ${t.brigade}` + (Object.keys(t.brigadeByAgent).length ? `  ·  ${top(t.brigadeByAgent, 4)}` : ""));
 if (t.turnSessions > 0) console.log(`turns (last ${t.turnSessions} ended session(s)): ${num(t.turns)} total, ${(t.turns / t.turnSessions).toFixed(1)} avg/session`);
+if (t.batchSessions > 0) {
+  console.log(`tool calls per response: ${(t.toolCalls / t.responses).toFixed(2)}  (${num(t.toolCalls)} calls over ${num(t.responses)} API responses, chef and brigade, ${t.batchSessions} ended session(s))`);
+  console.log(`  each response is one round trip that resends the context: batching raises this number, one call per turn holds it near 1.`);
+}
 if (t.costSessions > 0) {
   console.log(`est. cost (last ${t.costSessions} ended session(s)): $${t.estCost.toFixed(2)} total, $${(t.estCost / t.costSessions).toFixed(2)} avg/session — estimate, not billing data`);
 }

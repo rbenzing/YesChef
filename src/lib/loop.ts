@@ -1,6 +1,20 @@
 // BouzéCode loop detection, adapted: it hashed whole tool batches; plugin hooks
 // see one call at a time, so we keep a ring buffer of call hashes and detect
 // repeating cycles of size 1..maxCycleSize over the recent window.
+//
+// A ring entry is "<scope>:<call hash>", and "#<result digest>" is added once the
+// call has returned. The same call is only a repeat if it also returned the same
+// thing: polling something that changes is not a loop.
+
+const callOf = (entry: string): string => entry.split("#")[0]!;
+const resultOf = (entry: string): string | undefined => entry.split("#")[1];
+
+/** The same call, and the same result wherever both results are known. */
+function repeats(a: string, b: string): boolean {
+  if (callOf(a) !== callOf(b)) return false;
+  const ra = resultOf(a), rb = resultOf(b);
+  return ra === undefined || rb === undefined || ra === rb;
+}
 
 export interface LoopVerdict {
   looping: boolean;
@@ -22,10 +36,11 @@ export function detectLoop(
   for (let k = 1; k <= maxCycleSize; k++) {
     if (seq.length < k * repeatsToBlock) continue;
     const tail = seq.slice(-k * repeatsToBlock);
-    const cycle = tail.slice(0, k).join("|");
     let ok = true;
-    for (let r = 1; r < repeatsToBlock; r++) {
-      if (tail.slice(r * k, (r + 1) * k).join("|") !== cycle) { ok = false; break; }
+    for (let r = 1; r < repeatsToBlock && ok; r++) {
+      for (let j = 0; j < k; j++) {
+        if (!repeats(tail[j]!, tail[r * k + j]!)) { ok = false; break; }
+      }
     }
     if (ok) {
       // a cycle of identical elements collapses to size 1; report the smallest k
@@ -60,6 +75,21 @@ export function pushOwnCall(history: string[], scope: string, entry: string, win
   const kept = surplus > 0 ? next.filter((h) => !(h.startsWith(`${scope}:`) && surplus-- > 0)) : next;
   const cap = windowSize * MAX_CONTEXTS;
   return kept.length > cap ? kept.slice(kept.length - cap) : kept;
+}
+
+/**
+ * Record what a call returned on the entry pre-tool pushed for it. `fresh` says
+ * whether that is news to this context: a call it had not made, or one that
+ * answered differently this time.
+ */
+export function stampResult(history: string[], call: string, digest: string): { history: string[]; fresh: boolean } {
+  const stamped = `${call}#${digest}`;
+  const fresh = !history.includes(stamped);
+  const at = history.lastIndexOf(call);
+  if (at < 0) return { history, fresh };
+  const next = [...history];
+  next[at] = stamped;
+  return { history: next, fresh };
 }
 
 export const LOOP_WARNING = (cycleSize: number, repeats: number) =>

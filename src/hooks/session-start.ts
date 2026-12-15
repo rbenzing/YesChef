@@ -1,6 +1,6 @@
 // SessionStart: BouzéCode's "seed placeholder" — the turn-1 injection that took
 // methodology omission from 81.8% to 0%. House rules + folder digest + notes summary.
-import { readHookInput, emit, emitNothing, loadConfig, logEvent } from "../lib/core.js";
+import { readHookInput, emit, emitNothing, loadConfig, logEvent, loadState, saveState } from "../lib/core.js";
 import { getFolderDescription } from "../lib/folderdesc.js";
 import { notesSummary } from "../lib/notes.js";
 
@@ -24,6 +24,13 @@ try {
   } catch { /* index unavailable — rules still land */ }
   const summary = notesSummary(cwd); // the shared kitchen notes — the only file the notes tool writes
   if (summary) parts.push("", `Mise en place (resumed notes):\n${summary}`);
+  if (summary && input.source === "compact") {
+    // This start IS the post-compaction re-seed; the PostCompact relay would repeat it.
+    const state = loadState(cwd, sessionId);
+    state.compactRecoveryPending = false;
+    state.reseededAt = Date.now();
+    saveState(cwd, sessionId, state);
+  }
   if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "session-start", { source: input.source ?? "startup" });
   emit({
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: parts.join("\n") },

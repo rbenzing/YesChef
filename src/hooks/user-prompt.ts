@@ -1,6 +1,6 @@
 // UserPromptSubmit: BouzéCode's "bigctx-reminder" — ~70 fresh tokens, every turn,
 // stable wording. Plus budget status and a stall hint when warranted.
-import { readHookInput, emit, emitNothing, loadConfig, loadState, saveState, readUsage, estimateCostUSD } from "../lib/core.js";
+import { readHookInput, emit, emitNothing, loadConfig, loadState, saveState, readUsageByModel, costOfModels } from "../lib/core.js";
 import { compactRecoveryContext } from "../lib/notes.js";
 
 const REMINDER =
@@ -33,9 +33,10 @@ try {
   // (swallowed by the catch, silently killing the reminder too); usd <= 0 means off.
   const usd = Number(cfg.budget.usd);
   if (Number.isFinite(usd) && usd > 0) {
-    const usage = readUsage(input.transcript_path, cfg.pricing);
+    // The whole session, subagents included: what the brigade spends is spent too.
+    const usage = readUsageByModel(input.transcript_path, cfg.pricing);
     if (usage) {
-      const est = estimateCostUSD(usage, cfg.pricing);
+      const est = costOfModels(usage.models, cfg.pricing);
       const frac = est / usd;
       if (frac >= cfg.budget.wrapUpAt) {
         parts.push(`[yeschef] BUDGET: ~$${est.toFixed(2)} of $${usd.toFixed(2)} (${Math.round(frac * 100)}%, estimated). Wrap up now: finish the current step only, update notes with a handoff, and stop.`);

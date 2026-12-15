@@ -5,7 +5,7 @@ import { readFileSync as readFileSync2, readdirSync as readdirSync2, statSync as
 import { join as join2 } from "node:path";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 function projectSlug(cwd2) {

@@ -3,11 +3,11 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectLoop, ownCalls, pushOwnCall } from "../src/lib/loop.js";
+import { detectLoop, ownCalls, pushOwnCall, stampResult } from "../src/lib/loop.js";
 import { compactTestOutput, truncateGeneric, looksLikeTestCommand, extractResponseText, isTestFailure } from "../src/lib/compact.js";
 import { runBatchDigest } from "../src/lib/digest.js";
 import { buildFolderDescription } from "../src/lib/folderdesc.js";
-import { buildShellCommand, canonicalDrive, readUsage, estimateCostUSD, isTopTierModel, readUsageByModel, billedModel, costOfBuckets } from "../src/lib/core.js";
+import { buildShellCommand, canonicalDrive, isTopTierModel, readUsageByModel, billedModel, costOfBuckets, costOfModels } from "../src/lib/core.js";
 
 function tmp(): string {
   return mkdtempSync(join(tmpdir(), "yeschef-test-"));
@@ -59,6 +59,33 @@ describe("loop detection", () => {
     // the ring as a whole stays bounded however many contexts come and go
     for (let s = 0; s < 30; s++) for (let i = 0; i < 10; i++) h = push(h, `c${i}`, 10, `agent${s}`);
     expect(h.length).toBe(80);
+  });
+});
+
+// The guard used to deny the third identical call "with no new information" without
+// knowing what came back. Polling a build, a log or a file someone else is editing
+// repeats the call, not the result.
+describe("loop detection by result", () => {
+  it("does not flag a repeated call whose result changed", () => {
+    expect(detectLoop(["main:poll#aaaa", "main:poll#bbbb"], "main:poll", 8, 3).looping).toBe(false);
+  });
+  it("flags it once the same call has returned the same thing twice running", () => {
+    expect(detectLoop(["main:poll#aaaa", "main:poll#bbbb", "main:poll#bbbb"], "main:poll", 8, 3).looping).toBe(true);
+  });
+  it("still flags a repeat when a result was never recorded, such as a call that errored", () => {
+    expect(detectLoop(["main:read#aaaa", "main:read"], "main:read", 8, 3).looping).toBe(true);
+  });
+  it("needs every call of a longer cycle to repeat its result", () => {
+    expect(detectLoop(["s:a#1", "s:b#1", "s:a#1", "s:b#1", "s:a#1"], "s:b", 8, 3).looping).toBe(true);
+    expect(detectLoop(["s:a#1", "s:b#1", "s:a#2", "s:b#1", "s:a#3"], "s:b", 8, 3).looping).toBe(false);
+  });
+  it("stamps a call's result on its newest entry and says whether the result is news", () => {
+    const first = stampResult(["main:poll"], "main:poll", "aaaa");
+    expect(first).toEqual({ history: ["main:poll#aaaa"], fresh: true });
+    const again = stampResult([...first.history, "main:poll"], "main:poll", "aaaa");
+    expect(again).toEqual({ history: ["main:poll#aaaa", "main:poll#aaaa"], fresh: false });
+    expect(stampResult([...again.history, "main:poll"], "main:poll", "bbbb").fresh).toBe(true);   // it answered differently
+    expect(stampResult(["main:other#aaaa"], "main:poll", "aaaa")).toEqual({ history: ["main:other#aaaa"], fresh: true });
   });
 });
 
@@ -276,10 +303,10 @@ describe("test-outcome classification", () => {
 
 describe("transcript usage (budget estimation)", () => {
   it("returns null for a missing or absent transcript", () => {
-    expect(readUsage(undefined)).toBeNull();
-    expect(readUsage(join(tmp(), "does-not-exist.jsonl"))).toBeNull();
+    expect(readUsageByModel(undefined)).toBeNull();
+    expect(readUsageByModel(join(tmp(), "does-not-exist.jsonl"))).toBeNull();
   });
-  it("sums token buckets across the tail, takes context from the LAST block, skips junk lines", () => {
+  it("sums token buckets per model, takes context from the LAST block, skips junk lines", () => {
     const p = join(tmp(), "transcript.jsonl");
     writeFileSync(p, [
       JSON.stringify({ message: { model: "claude-haiku-4-5", usage: { input_tokens: 100, output_tokens: 10, cache_read_input_tokens: 50 } } }),
@@ -287,13 +314,12 @@ describe("transcript usage (budget estimation)", () => {
       '{ "usage": this-is-not-valid-json',   // contains "usage" but unparseable → skipped
       JSON.stringify({ message: { model: "claude-sonnet-5", usage: { input_tokens: 200, output_tokens: 20, cache_creation_input_tokens: 30 } } }),
     ].join("\n") + "\n");
-    const u = readUsage(p)!;
-    expect(u.contextTokens).toBe(230);   // last block only: 200 input + 30 cache_creation
-    expect(u.buckets.inTok).toBe(300);   // 100 + 200 across blocks
-    expect(u.buckets.cacheRead).toBe(50);
-    expect(u.buckets.cacheWrite).toBe(30);
-    expect(u.buckets.out).toBe(30);      // 10 + 20 across blocks
-    expect(u.model).toBe("claude-sonnet-5");
+    const u = readUsageByModel(p)!;
+    expect(u.contextTokensLast).toBe(230);   // last block only: 200 input + 30 cache_creation
+    expect(u.models["claude-haiku-4-5"]).toMatchObject({ inTok: 100, cacheRead: 50, out: 10, turns: 1 });
+    expect(u.models["claude-sonnet-5"]).toMatchObject({ inTok: 200, cacheWrite: 30, out: 20, turns: 1 });
+    // each turn at its own model's rates: Haiku 4.5 $1/$5 with reads at 0.1x, Sonnet 5 $2/$10 with writes at 1.25x
+    expect(costOfModels(u.models)).toBeCloseTo((100 * 1 + 50 * 0.1 + 10 * 5 + 200 * 2 + 30 * 2 * 1.25 + 20 * 10) / 1e6, 9);
   });
   // Claude Code writes one transcript line per content block, and every line of one API
   // response repeats that response's message id and usage. Summing lines would bill a
@@ -309,13 +335,11 @@ describe("transcript usage (budget estimation)", () => {
       line(undefined, { input_tokens: 1, output_tokens: 1 }),              // no id → its own turn
       line(undefined, { input_tokens: 1, output_tokens: 1 }),
     ].join("\n") + "\n");
-    const tail = readUsage(p)!;
-    expect(tail.buckets.inTok).toBe(302);       // 100 + 200 + 1 + 1
-    expect(tail.buckets.cacheRead).toBe(1000);
-    expect(tail.buckets.out).toBe(32);          // 10 + 20 + 1 + 1
     const all = readUsageByModel(p)!;
     expect(all.models["claude-opus-5"]!.turns).toBe(4);
-    expect(all.models["claude-opus-5"]!.inTok).toBe(302);
+    expect(all.models["claude-opus-5"]!.inTok).toBe(302);       // 100 + 200 + 1 + 1
+    expect(all.models["claude-opus-5"]!.cacheRead).toBe(1000);
+    expect(all.models["claude-opus-5"]!.out).toBe(32);          // 10 + 20 + 1 + 1
     expect(all.tiers.topMain).toBe(1334);       // 1110 + 220 + 2 + 2
   });
   // If a later line of a response carries fuller usage (output still streaming when
@@ -324,7 +348,6 @@ describe("transcript usage (budget estimation)", () => {
     const p = join(tmp(), "transcript-streaming.jsonl");
     const line = (out: number) => JSON.stringify({ message: { id: "msg_a", model: "claude-opus-5", usage: { input_tokens: 100, output_tokens: out } } });
     writeFileSync(p, [line(1), line(40), line(75)].join("\n") + "\n");
-    expect(readUsage(p)!.buckets.out).toBe(75);
     expect(readUsageByModel(p)!.models["claude-opus-5"]!.out).toBe(75);
   });
   // Claude Code splits cache writes by TTL under cache_creation; the 1h slice bills at
@@ -340,17 +363,17 @@ describe("transcript usage (budget estimation)", () => {
         input_tokens: 10, output_tokens: 5, cache_creation_input_tokens: 500,
       } } }),   // no TTL breakdown → treated as 5-minute
     ].join("\n") + "\n");
-    const u = readUsage(p)!;
-    expect(u.buckets.cacheWrite).toBe(1500);    // total across both blocks
-    expect(u.buckets.cacheWrite1h).toBe(600);   // subset billed at 2x
-    // 20 in x $5 + 5 out x $25 + 900 write @1.25x$5 + 600 write @2x$5 = per MTok
-    expect(estimateCostUSD(u)).toBeCloseTo((20 * 5 + 5 * 25 + 900 * 6.25 + 600 * 10) / 1e6);
+    const models = readUsageByModel(p)!.models;
+    expect(models["claude-opus-5"]!.cacheWrite).toBe(1500);    // total across both blocks
+    expect(models["claude-opus-5"]!.cacheWrite1h).toBe(600);   // subset billed at 2x
+    // 20 in x $5 + 10 out x $25 + 900 write @1.25x$5 + 600 write @2x$5 = per MTok
+    expect(costOfModels(models)).toBeCloseTo((20 * 5 + 10 * 25 + 900 * 6.25 + 600 * 10) / 1e6, 9);
   });
 });
 
 describe("cost estimation (cache-aware, by model tier)", () => {
   const cost = (model: string | null, b: Partial<{ inTok: number; cacheRead: number; cacheWrite: number; cacheWrite1h: number; out: number }>) =>
-    estimateCostUSD({ contextTokens: 0, model, buckets: { inTok: 0, cacheRead: 0, cacheWrite: 0, out: 0, ...b } });
+    costOfBuckets({ inTok: 0, cacheRead: 0, cacheWrite: 0, out: 0, ...b }, model);
   it("prices input + output per tier, defaulting unknown to Opus", () => {
     expect(cost("claude-haiku-4-5", { inTok: 1e6, out: 1e6 })).toBeCloseTo(6);   // 1 + 5
     expect(cost("claude-sonnet-5", { inTok: 1e6, out: 1e6 })).toBeCloseTo(12);   // 2 + 10
@@ -466,12 +489,12 @@ describe("per-turn rate cards (long prompt, fast mode)", () => {
     expect(u.tiers.cheapMain).toBe(151_800);   // both cards are still the delegated tier
     expect(u.tiers.topMain).toBe(0);
   });
-  it("prices the budget tail at the last turn's card", () => {
-    const p = join(tmp(), "transcript-tail-card.jsonl");
-    writeFileSync(p, JSON.stringify({ message: { model: haiku, usage: { input_tokens: 200_000, output_tokens: 0 } } }) + "\n");
-    const u = readUsage(p)!;
-    expect(u.model).toBe(`${haiku} (long prompt)`);
-    expect(estimateCostUSD(u)).toBeCloseTo(0.1);   // 200K × $0.50/MTok
+  // The old budget read priced a whole tail at its last turn's card.
+  it("prices each turn of a session at its own card", () => {
+    const p = join(tmp(), "transcript-two-cards.jsonl");
+    const turn = (input: number) => JSON.stringify({ message: { model: haiku, usage: { input_tokens: input, output_tokens: 0 } } });
+    writeFileSync(p, [turn(50_000), turn(200_000)].join("\n") + "\n");
+    expect(costOfModels(readUsageByModel(p)!.models)).toBeCloseTo(0.005 + 0.1, 9);   // 50K × $0.10/MTok + 200K × $0.50/MTok
   });
 });
 

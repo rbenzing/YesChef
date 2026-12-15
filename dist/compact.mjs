@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -140,13 +140,15 @@ var EMPTY_STATE = {
   failures: {},
   progresslessCalls: 0,
   paralysisTripped: false,
+  agentStall: {},
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
   brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
-  compactRecoveryPending: false
+  compactRecoveryPending: false,
+  reseededAt: 0
 };
 function statePath(cwd2, sessionId2) {
   return join(ensureDir(stateDir(cwd2)), `${sessionId2.replace(/[^\w-]/g, "")}.json`);
@@ -256,6 +258,8 @@ function joinSections(sections) {
   }
   return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
+var GOAL_SET_RE = /^\(set (\d{4}-\d{2}-\d{2})\)$/;
+var today = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
 function openPlanItems(text) {
   const sections = splitSections(text);
   return (sections["plan"] ?? []).filter((l) => /^\s*-\s*\[ \]/.test(l)).map((l) => l.replace(/^\s*-\s*\[ \]\s*/, "").trim());
@@ -290,23 +294,29 @@ function maybeCompact(cwd2, threshold) {
   writeNotes(cwd2, out);
   return saved;
 }
-function notesSummary(cwd2, maxChars = 1200) {
+var clip = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
+function notesSummary(cwd2, maxChars = 1200, now = today()) {
   const text = readNotes(cwd2);
   const sections = splitSections(text);
-  const goal = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset")).join(" ");
+  const goalLines = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset"));
+  const setOn = goalLines.map((l) => GOAL_SET_RE.exec(l)?.[1]).find(Boolean);
+  const goal = goalLines.filter((l) => !GOAL_SET_RE.test(l)).join(" ");
   const open = openPlanItems(text);
-  const disc = (sections["discoveries"] ?? []).map((l) => l.trim()).filter(Boolean).slice(-5);
-  const parts = [
-    goal ? `Goal: ${goal}` : "",
+  const head = [
+    goal ? `Goal${setOn ? ` (set ${setOn})` : ""}: ${clip(goal, 300)}` : "",
+    // A goal outlives its work unless someone retires it, and every later session is handed it.
+    goal && !open.length && setOn !== now ? "No plan items are open: if the work has moved on, set the goal for what you are doing now." : "",
     open.length ? `Open plan items:
-${open.slice(0, 8).map((i) => `- [ ] ${i}`).join("\n")}` : "",
-    disc.length ? `Recent discoveries:
-${disc.map((d) => `- ${d}`).join("\n")}` : ""
+${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : ""
   ].filter(Boolean);
-  return parts.join("\n").slice(0, maxChars);
+  const disc = (sections["discoveries"] ?? []).map((l) => l.trim().replace(/^-\s+/, "")).filter(Boolean).slice(-5).map((d) => `- ${clip(d, 240)}`);
+  const render = () => [...head, ...disc.length ? ["Recent discoveries:", ...disc] : []].join("\n");
+  while (disc.length && render().length > maxChars) disc.shift();
+  return render();
 }
 
 // src/hooks/compact.ts
+var RESEED_WINDOW_MS = 12e4;
 var input = readHookInput();
 var cwd = input.cwd ?? process.cwd();
 var sessionId = input.session_id ?? "unknown";
@@ -321,7 +331,8 @@ try {
   const state = loadState(cwd, sessionId);
   state.reads = {};
   state.calls = [];
-  if (notesSummary(cwd)) state.compactRecoveryPending = true;
+  const justSeeded = Date.now() - state.reseededAt < RESEED_WINDOW_MS;
+  if (notesSummary(cwd) && !justSeeded) state.compactRecoveryPending = true;
   saveState(cwd, sessionId, state);
   if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "post-compact", {});
   emitNothing();

@@ -36655,7 +36655,7 @@ import { readdirSync as readdirSync2, readFileSync as readFileSync2, statSync as
 import { join as join2, extname, basename } from "node:path";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -37233,9 +37233,16 @@ function joinSections(sections) {
   }
   return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
-function setSection(cwd2, section, content) {
+var GOAL_SET_RE = /^\(set (\d{4}-\d{2}-\d{2})\)$/;
+var today = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+function datedGoal(lines, now) {
+  const body = lines.filter((l) => !GOAL_SET_RE.test(l.trim()));
+  return body.some((l) => l.trim() && !l.trim().startsWith("(unset")) ? [...body, `(set ${now})`] : body;
+}
+function setSection(cwd2, section, content, now = today()) {
   const sections = splitSections(readNotes(cwd2));
-  sections[section] = neutralizeHeaders(content).split("\n");
+  const lines = neutralizeHeaders(content).split("\n");
+  sections[section] = section === "goal" ? datedGoal(lines, now) : lines;
   const text2 = joinSections(sections);
   writeNotes(cwd2, text2);
   return text2;
@@ -37763,7 +37770,7 @@ ${b.text.slice(-LINE_TAIL)}`);
 // src/mcp/server.ts
 var cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 var cfg = loadConfig(cwd);
-var VERSION = true ? "0.7.1" : "0.0.0-dev";
+var VERSION = true ? "0.8.0" : "0.0.0-dev";
 var server = new McpServer({ name: "yeschef", version: VERSION });
 function text(s) {
   return { content: [{ type: "text", text: s }] };

@@ -2,7 +2,7 @@ import { describe, it, expect, beforeEach } from "vitest";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setSection, appendToSection, checkPlanItem, openPlanItems, readNotes, compactNotes } from "../src/lib/notes.js";
+import { setSection, appendToSection, checkPlanItem, openPlanItems, readNotes, compactNotes, notesSummary } from "../src/lib/notes.js";
 
 let cwd: string;
 
@@ -88,5 +88,44 @@ describe("mise-en-place notes", () => {
     const { text } = compactNotes(hostile);
     expect(text).toContain("Stay alive");
     expect(text).toContain("boom"); // preserved as an unknown section
+  });
+});
+
+// The summary is handed to every session start and every compaction. A goal that
+// nobody retires, and a line cut off in the middle, both mislead whoever reads it.
+describe("the notes summary", () => {
+  it("dates the goal when it is set, and keeps one date when it is set again", () => {
+    setSection(cwd, "goal", "Ship the widget", "2026-11-10");
+    expect(readNotes(cwd)).toContain("Ship the widget\n(set 2026-11-10)");
+    setSection(cwd, "goal", "Ship the gadget\n(set 2026-11-10)", "2026-12-15");
+    expect(readNotes(cwd)).toContain("Ship the gadget\n(set 2026-12-15)");
+    expect(readNotes(cwd)).not.toContain("2026-11-10");
+    setSection(cwd, "goal", "(unset — write one sentence)", "2026-12-15");
+    expect(readNotes(cwd)).not.toContain("(set ");
+  });
+  it("shows when the goal was set, and asks for a new one once its plan is done and the day has passed", () => {
+    setSection(cwd, "goal", "Audit the model lineup", "2026-11-10");
+    const cue = "No plan items are open: if the work has moved on, set the goal";
+    expect(notesSummary(cwd, 1200, "2026-11-10")).toBe("Goal (set 2026-11-10): Audit the model lineup");   // set today: live
+    expect(notesSummary(cwd, 1200, "2026-12-15")).toContain(cue);
+    appendToSection(cwd, "plan", "- [ ] check the pricing table");
+    const withPlan = notesSummary(cwd, 1200, "2026-12-15");
+    expect(withPlan).not.toContain(cue);                                                                  // work is still open under it
+    expect(withPlan).toContain("- [ ] check the pricing table");
+  });
+  it("asks the same of a goal written before goals were dated", () => {
+    appendToSection(cwd, "goal", "An old goal");
+    expect(notesSummary(cwd)).toContain("Goal: An old goal\nNo plan items are open");
+  });
+  it("gives whole lines: a long discovery is clipped with a mark, and the oldest make room for the newest", () => {
+    setSection(cwd, "goal", "Ship it", "2026-12-15");
+    appendToSection(cwd, "discoveries", ["- first " + "a".repeat(300), "- second " + "b".repeat(300), "- third " + "c".repeat(300), "- fourth short"].join("\n"));
+    const summary = notesSummary(cwd, 600, "2026-12-15");
+    expect(summary.length).toBeLessThanOrEqual(600);
+    const lines = summary.split("\n");
+    expect(lines.slice(-2)).toEqual([`- third ${"c".repeat(233)}…`, "- fourth short"]);   // clipped to 240 chars, the mark included
+    expect(summary).not.toContain("first");
+    expect(summary).not.toContain("- - ");                                                 // one bullet, not two
+    for (const l of lines.filter((x) => x.startsWith("- "))) expect(l.length).toBeLessThanOrEqual(242);
   });
 });

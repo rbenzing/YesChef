@@ -11,6 +11,8 @@
 import { readHookInput, emitNothing, loadConfig, loadState, saveState, logEvent } from "../lib/core.js";
 import { notesSummary, maybeCompact } from "../lib/notes.js";
 
+const RESEED_WINDOW_MS = 120_000;
+
 const input = readHookInput();
 const cwd = input.cwd ?? process.cwd();
 const sessionId = input.session_id ?? "unknown";
@@ -30,8 +32,10 @@ try {
   state.reads = {};
   state.calls = [];
   // Flag the re-seed for the relay hooks only when there are notes worth
-  // re-seeding; the relay regenerates the summary at emit time.
-  if (notesSummary(cwd)) state.compactRecoveryPending = true;
+  // re-seeding; the relay regenerates the summary at emit time. Not when
+  // SessionStart has just re-seeded them for this same compaction.
+  const justSeeded = Date.now() - state.reseededAt < RESEED_WINDOW_MS;
+  if (notesSummary(cwd) && !justSeeded) state.compactRecoveryPending = true;
   saveState(cwd, sessionId, state);
   if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "post-compact", {});
   emitNothing();

@@ -86,9 +86,19 @@ function joinSections(sections: Record<string, string[]>): string {
   return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
 }
 
-export function setSection(cwd: string, section: Section, content: string): string {
+/** The line a goal carries for the day it was set, so a reader can tell a live goal from one left behind. */
+const GOAL_SET_RE = /^\(set (\d{4}-\d{2}-\d{2})\)$/;
+const today = (): string => new Date().toISOString().slice(0, 10);
+
+function datedGoal(lines: string[], now: string): string[] {
+  const body = lines.filter((l) => !GOAL_SET_RE.test(l.trim()));
+  return body.some((l) => l.trim() && !l.trim().startsWith("(unset")) ? [...body, `(set ${now})`] : body;
+}
+
+export function setSection(cwd: string, section: Section, content: string, now = today()): string {
   const sections = splitSections(readNotes(cwd));
-  sections[section] = neutralizeHeaders(content).split("\n");
+  const lines = neutralizeHeaders(content).split("\n");
+  sections[section] = section === "goal" ? datedGoal(lines, now) : lines;
   const text = joinSections(sections);
   writeNotes(cwd, text);
   return text;
@@ -174,17 +184,24 @@ export function compactRecoveryContext(cwd: string): string | null {
   return `[yeschef] context was compacted. Your mise en place survives:\n${summary}\nFull notes: mcp__plugin_yeschef_yeschef__notes(action:"read").`;
 }
 
-/** Short summary for re-injection: goal + open plan items + last few discoveries. */
-export function notesSummary(cwd: string, maxChars = 1200): string {
+const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
+
+/** Short summary for re-injection: goal + open plan items + the newest discoveries that fit, in whole lines. */
+export function notesSummary(cwd: string, maxChars = 1200, now = today()): string {
   const text = readNotes(cwd);
   const sections = splitSections(text);
-  const goal = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset")).join(" ");
+  const goalLines = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset"));
+  const setOn = goalLines.map((l) => GOAL_SET_RE.exec(l)?.[1]).find(Boolean);
+  const goal = goalLines.filter((l) => !GOAL_SET_RE.test(l)).join(" ");
   const open = openPlanItems(text);
-  const disc = (sections["discoveries"] ?? []).map((l) => l.trim()).filter(Boolean).slice(-5);
-  const parts = [
-    goal ? `Goal: ${goal}` : "",
-    open.length ? `Open plan items:\n${open.slice(0, 8).map((i) => `- [ ] ${i}`).join("\n")}` : "",
-    disc.length ? `Recent discoveries:\n${disc.map((d) => `- ${d}`).join("\n")}` : "",
+  const head = [
+    goal ? `Goal${setOn ? ` (set ${setOn})` : ""}: ${clip(goal, 300)}` : "",
+    // A goal outlives its work unless someone retires it, and every later session is handed it.
+    goal && !open.length && setOn !== now ? "No plan items are open: if the work has moved on, set the goal for what you are doing now." : "",
+    open.length ? `Open plan items:\n${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : "",
   ].filter(Boolean);
-  return parts.join("\n").slice(0, maxChars);
+  const disc = (sections["discoveries"] ?? []).map((l) => l.trim().replace(/^-\s+/, "")).filter(Boolean).slice(-5).map((d) => `- ${clip(d, 240)}`);
+  const render = (): string => [...head, ...(disc.length ? ["Recent discoveries:", ...disc] : [])].join("\n");
+  while (disc.length && render().length > maxChars) disc.shift();   // the oldest goes first
+  return render();
 }

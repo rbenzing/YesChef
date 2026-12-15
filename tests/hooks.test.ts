@@ -207,6 +207,31 @@ describe("post-compaction recovery", () => {
     const r2 = runHook("user-prompt.mjs", { hook_event_name: "UserPromptSubmit" });
     expect(r2.hookSpecificOutput.additionalContext).not.toContain("mise en place survives");
   });
+  // Claude Code fires SessionStart (source "compact") as well as PostCompact. Both
+  // used to hand the notes back, so every compaction re-seeded them twice.
+  it("re-seeds the notes once after a compaction, whichever of the two events comes first", () => {
+    openPlanItem();
+    const start = () => runHook("session-start.mjs", { hook_event_name: "SessionStart", source: "compact" }).hookSpecificOutput.additionalContext;
+    const prompt = () => runHook("user-prompt.mjs", { hook_event_name: "UserPromptSubmit" }).hookSpecificOutput.additionalContext;
+    expect(start()).toContain("unfinished thing");
+    runHook("compact.mjs", { hook_event_name: "PostCompact" });
+    expect(readState().compactRecoveryPending).toBe(false);
+    expect(prompt()).not.toContain("unfinished thing");
+    // the other order
+    runHook("compact.mjs", { hook_event_name: "PostCompact" });
+    writeFileSync(statePathOf(), JSON.stringify({ ...readState(), reseededAt: 0, compactRecoveryPending: true }));
+    expect(start()).toContain("unfinished thing");
+    expect(prompt()).not.toContain("unfinished thing");
+  });
+  it("still relays the notes when a compaction brings no session start", () => {
+    openPlanItem();
+    runHook("compact.mjs", { hook_event_name: "PostCompact" });
+    expect(runHook("user-prompt.mjs", { hook_event_name: "UserPromptSubmit" }).hookSpecificOutput.additionalContext).toContain("unfinished thing");
+    // and a resume is not a compaction: it does not cancel a pending relay
+    runHook("compact.mjs", { hook_event_name: "PostCompact" });
+    runHook("session-start.mjs", { hook_event_name: "SessionStart", source: "resume" });
+    expect(readState().compactRecoveryPending).toBe(true);
+  });
   it("PostCompact with no notes does not arm the relay", () => {
     expect(runHook("compact.mjs", { hook_event_name: "PostCompact" })).toBeNull();
     expect(readState().compactRecoveryPending).toBe(false);
@@ -301,6 +326,87 @@ describe("stop guard", () => {
   });
 });
 
+// One call as Claude Code runs it: the pre-tool hook, then the post-tool hook with the result.
+function call(tool_name: string, tool_input: any, tool_response: any, extra: Record<string, any> = {}): { pre: any; post: any } {
+  const pre = runHook("pre-tool.mjs", { hook_event_name: "PreToolUse", tool_name, tool_input, ...extra });
+  const denied = pre?.hookSpecificOutput?.permissionDecision === "deny";
+  return { pre, post: denied ? null : runHook("post-tool.mjs", { hook_event_name: "PostToolUse", tool_name, tool_input, tool_response, ...extra }) };
+}
+const denied = (r: { pre: any }) => r.pre?.hookSpecificOutput?.permissionDecision === "deny";
+
+describe("loop guard and results", () => {
+  const poll = { command: "gh run view 42 --json status" };
+  const out = (stdout: string) => ({ stdout, stderr: "", interrupted: false, exit_code: 0 });
+  it("lets a poll repeat while what it returns keeps changing", () => {
+    expect(denied(call("Bash", poll, out("queued")))).toBe(false);
+    expect(denied(call("Bash", poll, out("in_progress")))).toBe(false);
+    expect(denied(call("Bash", poll, out("in_progress 40%")))).toBe(false);
+    expect(denied(call("Bash", poll, out("completed")))).toBe(false);
+  });
+  it("denies the call after it has returned the same thing twice running", () => {
+    call("Bash", poll, out("queued"));
+    call("Bash", poll, out("in_progress"));
+    expect(denied(call("Bash", poll, out("in_progress")))).toBe(false);
+    const fourth = call("Bash", poll, out("in_progress"));
+    expect(denied(fourth)).toBe(true);
+    expect(fourth.pre.hookSpecificOutput.permissionDecisionReason).toContain("no new information");
+  });
+  // Glob and WebFetch report how long they took, which differs on every call.
+  it("ignores timing fields when comparing results", () => {
+    const glob = (ms: number) => call("Glob", { pattern: "**/*.ts" }, { filenames: ["a.ts"], numFiles: 1, durationMs: ms });
+    expect(denied(glob(12))).toBe(false);
+    expect(denied(glob(900))).toBe(false);
+    expect(denied(glob(31))).toBe(true);
+  });
+});
+
+// 40 paralysis trips in the field all came at exactly 36 calls. A successful shell
+// command counted as no progress, so releases and scripted work looked like stalling.
+describe("stall meter", () => {
+  const ok = (stdout: string) => ({ stdout, stderr: "", interrupted: false, exit_code: 0 });
+  it("counts a shell command that worked and showed something new as progress", () => {
+    call("Bash", { command: "git status" }, { stdout: "", stderr: "fatal: not a repo", interrupted: false, exit_code: 128 });
+    expect(readState().progresslessCalls).toBe(1);
+    call("Bash", { command: "git log --oneline -3" }, ok("abc first\ndef second"));
+    expect(readState().progresslessCalls).toBe(0);
+  });
+  it("does not count the same command returning the same thing", () => {
+    call("Bash", { command: "git status -s" }, ok(" M a.ts"));
+    call("Bash", { command: "git status -s" }, ok(" M a.ts"));
+    expect(readState().progresslessCalls).toBe(1);
+    call("Bash", { command: "make lint" }, { stdout: "", stderr: "boom", interrupted: false, exit_code: 2 });
+    expect(readState().progresslessCalls).toBe(2);
+    call("Bash", { command: "git status -s" }, ok(" M a.ts\n M b.ts"));   // the same command, with news
+    expect(readState().progresslessCalls).toBe(0);
+  });
+  it("trips once after the configured run of calls without progress, and re-arms on progress", () => {
+    writeFileSync(join(cwd, ".yeschef.json"), JSON.stringify({ paralysis: { progresslessToolCalls: 3 } }));
+    const fail = (n: number) => call("Bash", { command: `make step${n}` }, { stdout: "", stderr: "boom", interrupted: false, exit_code: 2 });
+    expect(fail(1).post?.hookSpecificOutput?.additionalContext ?? "").not.toContain("PARALYSIS");
+    fail(2);
+    expect(fail(3).post.hookSpecificOutput.additionalContext).toContain("PARALYSIS: 3 consecutive tool calls");
+    expect(readState().paralysisTripped).toBe(true);
+    expect(fail(4).post?.hookSpecificOutput?.additionalContext ?? "").not.toContain("PARALYSIS");   // said once
+    call("Bash", { command: "git log -1" }, ok("abc fixed it"));
+    expect(readState()).toMatchObject({ paralysisTripped: false, progresslessCalls: 0 });
+  });
+  // A subagent's dead ends are its own: they must not run up the chef's meter, and
+  // the warning has to land in the context that is stuck.
+  it("keeps a subagent's stall apart from the chef's, and drops it when the subagent stops", () => {
+    writeFileSync(join(cwd, ".yeschef.json"), JSON.stringify({ paralysis: { progresslessToolCalls: 2 } }));
+    const agent = { agent_id: "agent-a1", agent_type: "yeschef:line-cook" };
+    const fail = (n: number) => call("Bash", { command: `make step${n}` }, { stdout: "", stderr: "boom", interrupted: false, exit_code: 2 }, agent);
+    fail(1);
+    expect(fail(2).post.hookSpecificOutput.additionalContext).toContain("PARALYSIS");
+    const s = readState();
+    expect(s.progresslessCalls).toBe(0);
+    expect(s.paralysisTripped).toBe(false);
+    expect(Object.values(s.agentStall)).toEqual([{ calls: 2, tripped: true }]);
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", ...agent });
+    expect(readState().agentStall).toEqual({});
+  });
+});
+
 describe("guard context scoping", () => {
   // Claude Code sends a subagent's tool calls with the PARENT's session id and
   // transcript path. Only agent_id tells the contexts apart.
@@ -340,6 +446,28 @@ describe("session-start seed", () => {
     const ctx = r.hookSpecificOutput.additionalContext;
     expect(ctx).toContain("House rules");
     expect(ctx).toContain("seed-fixture");
+  });
+});
+
+// The budget read used to price the last 256 KB of the main transcript: a fraction
+// of a long session, and none of what its subagents spent.
+describe("user-prompt budget, whole session", () => {
+  beforeEach(() => writeFileSync(join(cwd, ".yeschef.json"), JSON.stringify({ budget: { usd: 5 } })));
+  const turn = (inputTokens: number) => JSON.stringify({ message: { model: "claude-opus-4-8", usage: { input_tokens: inputTokens, output_tokens: 0 } } });
+  const budgetLine = (transcript: string) => runHook("user-prompt.mjs", { hook_event_name: "UserPromptSubmit", transcript_path: transcript }).hookSpecificOutput.additionalContext;
+  it("counts what the subagents spent", () => {
+    const main = transcriptWith(100_000);                       // ~$0.50 = 10% on its own
+    expect(budgetLine(main)).not.toMatch(/budget/i);
+    const sub = join(cwd, "transcript", "subagents");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, "agent-a1.jsonl"), turn(800_000) + "\n");   // +$4.00
+    expect(budgetLine(main)).toContain("BUDGET: ~$4.50 of $5.00 (90%");
+  });
+  it("counts the start of a long session, not only its tail", () => {
+    const p = join(cwd, "transcript.jsonl");
+    const padding = JSON.stringify({ type: "attachment", text: "x".repeat(4000) });
+    writeFileSync(p, [turn(900_000), ...Array.from({ length: 100 }, () => padding), turn(1_000)].join("\n") + "\n");   // the big turn sits 400 KB back
+    expect(budgetLine(p)).toContain("BUDGET: ~$4.50 of $5.00 (90%");
   });
 });
 
@@ -481,6 +609,31 @@ describe("report and 86 CLIs", () => {
     expect(out).toMatch(/claude-opus-5-5\s+\$6\.00/);
     expect(out).toMatch(/top-tier tokens\s*:\s*4,500/);                                              // 4000 + 500
     expect(out).toMatch(/latest session context\s*:\s*~4,000 tokens/);                               // the most recent end
+  });
+  // Characters trimmed and calls blocked say the plugin was busy. Calls per API
+  // response says whether the method's first rule, batching, was followed.
+  it("records tool calls and API responses at session end, and the report shows the ratio", () => {
+    const p = join(cwd, "transcript.jsonl");
+    const reply = (id: string, block: any) => JSON.stringify({ type: "assistant", message: { id, role: "assistant", model: "claude-opus-5-5", usage: { input_tokens: 10, output_tokens: 1 }, content: [block] } });
+    const use = (id: string) => ({ type: "tool_use", id, name: "Read", input: { file_path: `${id}.ts` } });
+    writeFileSync(p, [
+      reply("m1", use("a")), reply("m1", use("b")), reply("m1", use("c")),   // one response, three calls
+      reply("m2", use("d")),
+      reply("m3", { type: "text", text: "done" }),
+    ].join("\n") + "\n");
+    const sub = join(cwd, "transcript", "subagents");
+    mkdirSync(sub, { recursive: true });
+    writeFileSync(join(sub, "agent-a1.jsonl"), [reply("s1", use("e")), reply("s1", use("f"))].join("\n") + "\n");
+    runHook("session-end.mjs", { hook_event_name: "SessionEnd", transcript_path: p });
+    const end = readFileSync(join(home, "logs", `${slug(cwd)}.jsonl`), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).find((e) => e.event === "session-end");
+    expect(end).toMatchObject({ toolCalls: 6, responses: 4 });
+    const out = runCli("report.mjs");
+    expect(out).toContain("tool calls per response: 1.50  (6 calls over 4 API responses, chef and brigade, 1 ended session(s))");
+  });
+  it("leaves the ratio out for sessions that ended before it was recorded", () => {
+    mkdirSync(join(home, "logs"), { recursive: true });
+    writeFileSync(join(home, "logs", `${slug(cwd)}.jsonl`), JSON.stringify({ ts: "2026-12-01T00:00:00Z", session: "old", event: "session-end", turns: 3 }) + "\n");
+    expect(runCli("report.mjs")).not.toContain("tool calls per response");
   });
   it("report survives a project with no telemetry", () => {
     expect(runCli("report.mjs")).toContain("No telemetry yet");

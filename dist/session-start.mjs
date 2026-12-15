@@ -1,9 +1,10 @@
 #!/usr/bin/env node
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
 function readHookInput() {
   try {
     const raw = readFileSync(0, "utf8");
@@ -141,7 +142,56 @@ function loadConfig(cwd2) {
   }
   return cfg2;
 }
+var EMPTY_STATE = {
+  calls: [],
+  reads: {},
+  failures: {},
+  progresslessCalls: 0,
+  paralysisTripped: false,
+  agentStall: {},
+  stopBlocks: 0,
+  blocked: { loops: 0, dupReads: 0 },
+  compaction: { results: 0, savedChars: 0 },
+  brigade: { finished: 0 },
+  lastTestsFailing: false,
+  turn: 0,
+  compactRecoveryPending: false,
+  reseededAt: 0
+};
+function statePath(cwd2, sessionId2) {
+  return join(ensureDir(stateDir(cwd2)), `${sessionId2.replace(/[^\w-]/g, "")}.json`);
+}
+function loadState(cwd2, sessionId2) {
+  try {
+    const s = deepMerge(structuredClone(EMPTY_STATE), JSON.parse(readFileSync(statePath(cwd2, sessionId2), "utf8")));
+    s.calls = (s.calls ?? []).map((c) => typeof c === "string" ? c : c?.h).filter(Boolean);
+    return s;
+  } catch {
+    return structuredClone(EMPTY_STATE);
+  }
+}
 var READS_RETENTION_MS = 60 * 6e4;
+var READS_CAP = 500;
+function saveState(cwd2, sessionId2, s) {
+  try {
+    const keys = Object.keys(s.reads);
+    if (keys.length > 0) {
+      const now = Date.now();
+      for (const k of keys) {
+        if (now - s.reads[k].t > READS_RETENTION_MS) delete s.reads[k];
+      }
+      const remaining = Object.keys(s.reads);
+      if (remaining.length > READS_CAP) {
+        remaining.sort((a, b) => s.reads[a].t - s.reads[b].t).slice(0, remaining.length - READS_CAP).forEach((k) => delete s.reads[k]);
+      }
+    }
+    const p = statePath(cwd2, sessionId2);
+    const tmp = `${p}.${randomUUID().slice(0, 8)}.tmp`;
+    writeFileSync(tmp, JSON.stringify(s));
+    renameSync(tmp, p);
+  } catch {
+  }
+}
 var RUNNING_MAX_AGE_MS = 6 * 36e5;
 var WALK_IGNORE = /* @__PURE__ */ new Set([
   "node_modules",
@@ -328,24 +378,31 @@ function splitSections(text) {
   }
   return out;
 }
+var GOAL_SET_RE = /^\(set (\d{4}-\d{2}-\d{2})\)$/;
+var today = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
 function openPlanItems(text) {
   const sections = splitSections(text);
   return (sections["plan"] ?? []).filter((l) => /^\s*-\s*\[ \]/.test(l)).map((l) => l.replace(/^\s*-\s*\[ \]\s*/, "").trim());
 }
-function notesSummary(cwd2, maxChars = 1200) {
+var clip = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
+function notesSummary(cwd2, maxChars = 1200, now = today()) {
   const text = readNotes(cwd2);
   const sections = splitSections(text);
-  const goal = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset")).join(" ");
+  const goalLines = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset"));
+  const setOn = goalLines.map((l) => GOAL_SET_RE.exec(l)?.[1]).find(Boolean);
+  const goal = goalLines.filter((l) => !GOAL_SET_RE.test(l)).join(" ");
   const open = openPlanItems(text);
-  const disc = (sections["discoveries"] ?? []).map((l) => l.trim()).filter(Boolean).slice(-5);
-  const parts = [
-    goal ? `Goal: ${goal}` : "",
+  const head = [
+    goal ? `Goal${setOn ? ` (set ${setOn})` : ""}: ${clip(goal, 300)}` : "",
+    // A goal outlives its work unless someone retires it, and every later session is handed it.
+    goal && !open.length && setOn !== now ? "No plan items are open: if the work has moved on, set the goal for what you are doing now." : "",
     open.length ? `Open plan items:
-${open.slice(0, 8).map((i) => `- [ ] ${i}`).join("\n")}` : "",
-    disc.length ? `Recent discoveries:
-${disc.map((d) => `- ${d}`).join("\n")}` : ""
+${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : ""
   ].filter(Boolean);
-  return parts.join("\n").slice(0, maxChars);
+  const disc = (sections["discoveries"] ?? []).map((l) => l.trim().replace(/^-\s+/, "")).filter(Boolean).slice(-5).map((d) => `- ${clip(d, 240)}`);
+  const render = () => [...head, ...disc.length ? ["Recent discoveries:", ...disc] : []].join("\n");
+  while (disc.length && render().length > maxChars) disc.shift();
+  return render();
 }
 
 // src/hooks/session-start.ts
@@ -369,6 +426,12 @@ try {
   const summary = notesSummary(cwd);
   if (summary) parts.push("", `Mise en place (resumed notes):
 ${summary}`);
+  if (summary && input.source === "compact") {
+    const state = loadState(cwd, sessionId);
+    state.compactRecoveryPending = false;
+    state.reseededAt = Date.now();
+    saveState(cwd, sessionId, state);
+  }
   if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "session-start", { source: input.source ?? "startup" });
   emit({
     hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: parts.join("\n") }

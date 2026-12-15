@@ -5,8 +5,9 @@
 import { statSync } from "node:fs";
 import {
   readHookInput, emit, emitNothing, loadConfig, loadState, saveState, logEvent, overflowDir,
-  hashCall, contextScope, setTestStatus,
+  hashCall, contextScope, setTestStatus, resultDigest,
 } from "../lib/core.js";
+import { stampResult } from "../lib/loop.js";
 import { compactTestOutput, truncateGeneric, looksLikeTestCommand, extractResponseText, isTestFailure, showsGreenTestRun, type CompactResult } from "../lib/compact.js";
 import { compactRecoveryContext } from "../lib/notes.js";
 
@@ -29,6 +30,14 @@ try {
   const hookOut: Record<string, any> = { hookEventName: input.hook_event_name ?? "PostToolUse" };
   let progress = false;
   const contexts: string[] = [];
+  // Each context stalls on its own: a subagent's calls must not run up the chef's
+  // meter, and the warning has to reach the context that is actually stuck.
+  const inAgent = typeof input.agent_id === "string" && input.agent_id !== "";
+  const stall = inAgent ? (state.agentStall[scope] ?? { calls: 0, tripped: false }) : { calls: state.progresslessCalls, tripped: state.paralysisTripped };
+  const keepStall = () => {
+    if (inAgent) state.agentStall[scope] = stall;
+    else { state.progresslessCalls = stall.calls; state.paralysisTripped = stall.tripped; }
+  };
 
   // Deferred post-compaction re-seed: the PostCompact hook cannot emit context
   // (the output schema rejects its hookEventName), so it flags us instead.
@@ -64,11 +73,18 @@ try {
       if (cmd) bumpFailureStreak(cmd);
       if (looksLikeTestCommand(cmd)) { state.lastTestsFailing = true; setTestStatus(cwd, true, sessionId); }
     }
-    state.progresslessCalls += 1;
+    stall.calls += 1;
+    keepStall();
     saveState(cwd, sessionId, state);
     if (contexts.length) emit({ hookSpecificOutput: { ...hookOut, additionalContext: contexts.join("\n") } });
     emitNothing();
   }
+
+  // What the call returned goes on its ring entry, so the loop guard can tell a
+  // repeat from a poll, and `fresh` says whether the result is news to this context.
+  const stamped = stampResult(state.calls, `${scope}:${hashCall(tool, input.tool_input)}`, resultDigest(input.tool_response));
+  state.calls = stamped.history;
+  const fresh = stamped.fresh;
 
   if (tool === "Read") {
     const fp = String(input.tool_input?.file_path ?? "");
@@ -97,10 +113,8 @@ try {
   }
 
   if (tool === "Grep" || tool === "Glob") {
-    // Novel discovery is progress; re-running an identical query is not.
-    // pre-tool already pushed this call's hash, so "novel" = seen exactly once.
-    const h = `${scope}:${hashCall(tool, input.tool_input)}`;
-    if (state.calls.filter((x) => x === h).length <= 1) progress = true;
+    // Novel discovery is progress; re-running a query for the same answer is not.
+    if (fresh) progress = true;
   }
 
   if (isShell) {
@@ -123,6 +137,9 @@ try {
         delete state.failures[normalizeCmd(cmd)];
       }
     }
+    // A command that worked and showed something new moved the work on, the same
+    // as a novel search: releases, ops and scripted analysis are done in the shell.
+    if (!nonZero && fresh) progress = true;
 
     const isTest = looksLikeTestCommand(cmd);
     if (isTest) {
@@ -171,13 +188,14 @@ try {
 
   if (tool === "Agent" || tool === "Task") progress = true; // delegation moves work forward
 
-  state.progresslessCalls = progress ? 0 : state.progresslessCalls + 1;
-  if (cfg.paralysis.enabled && state.progresslessCalls >= cfg.paralysis.progresslessToolCalls && !state.paralysisTripped) {
-    state.paralysisTripped = true;
-    contexts.push(`[yeschef] PARALYSIS: ${state.progresslessCalls} consecutive tool calls produced no progress (no edits, no new files read, no tests passing). Stop and either (a) report what's blocking you and what you tried, or (b) take one decisive different action. Burning more identical calls is not an option.`);
-    if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "paralysis-tripped", { calls: state.progresslessCalls });
+  stall.calls = progress ? 0 : stall.calls + 1;
+  if (cfg.paralysis.enabled && stall.calls >= cfg.paralysis.progresslessToolCalls && !stall.tripped) {
+    stall.tripped = true;
+    contexts.push(`[yeschef] PARALYSIS: ${stall.calls} consecutive tool calls produced no progress (no edits, nothing new read, found or returned, no tests passing). Stop and either (a) report what's blocking you and what you tried, or (b) take one decisive different action. Burning more identical calls is not an option.`);
+    if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "paralysis-tripped", { calls: stall.calls, ...(inAgent ? { agent: input.agent_type ?? "" } : {}) });
   }
-  if (progress) state.paralysisTripped = false;
+  if (progress) stall.tripped = false;
+  keepStall();
 
   saveState(cwd, sessionId, state);
 

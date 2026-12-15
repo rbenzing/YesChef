@@ -1,6 +1,6 @@
 // Core plumbing shared by every hook, the MCP server, and the statusline.
 // Zero runtime dependencies; everything bundles into self-contained dist files.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -184,8 +184,9 @@ export interface SessionState {
   calls: string[];                           // ring buffer of scoped (tool+input) hashes
   reads: Record<string, { count: number; t: number; mtime: number }>;
   failures: Record<string, number>;          // normalized bash cmd -> consecutive failures
-  progresslessCalls: number;
+  progresslessCalls: number;                 // the main conversation's stall meter…
   paralysisTripped: boolean;
+  agentStall: Record<string, { calls: number; tripped: boolean }>;   // …and each running subagent's own, by scope
   stopBlocks: number;
   blocked: { loops: number; dupReads: number };
   compaction: { results: number; savedChars: number };
@@ -196,12 +197,15 @@ export interface SessionState {
   // schema rejects hookEventName "PostCompact"); cleared by the next
   // PostToolUse or UserPromptSubmit hook after it relays the notes re-seed.
   compactRecoveryPending: boolean;
+  // When SessionStart last re-seeded the notes after a compaction. Claude Code fires
+  // SessionStart (source "compact") as well as PostCompact; one re-seed is enough.
+  reseededAt: number;
 }
 
 const EMPTY_STATE: SessionState = {
-  calls: [], reads: {}, failures: {}, progresslessCalls: 0, paralysisTripped: false,
+  calls: [], reads: {}, failures: {}, progresslessCalls: 0, paralysisTripped: false, agentStall: {},
   stopBlocks: 0, blocked: { loops: 0, dupReads: 0 }, compaction: { results: 0, savedChars: 0 },
-  brigade: { finished: 0 }, lastTestsFailing: false, turn: 0, compactRecoveryPending: false,
+  brigade: { finished: 0 }, lastTestsFailing: false, turn: 0, compactRecoveryPending: false, reseededAt: 0,
 };
 
 export function statePath(cwd: string, sessionId: string): string {
@@ -359,6 +363,13 @@ export function contextScope(input: Pick<HookInput, "agent_id" | "transcript_pat
   return createHash("md5").update(input.agent_id || input.transcript_path || "").digest("hex").slice(0, 8);
 }
 
+/** Digest of what a tool returned, leaving out the fields that differ on every call (timings). */
+export function resultDigest(response: unknown): string {
+  let text: string;
+  try { text = JSON.stringify(response, (key, value) => (/duration|elapsed/i.test(key) ? undefined : value)) ?? ""; } catch { text = String(response); }
+  return createHash("md5").update(text).digest("hex").slice(0, 8);
+}
+
 export function hashCall(toolName: string, toolInput: any): string {
   return createHash("md5").update(toolName + "\u0000" + JSON.stringify(toolInput ?? {})).digest("hex");
 }
@@ -371,12 +382,6 @@ export interface TokenBuckets {
   cacheWrite: number;   // ALL cache-write tokens, both TTLs
   cacheWrite1h?: number; // of which 1-hour-TTL writes, billed 2× instead of 1.25×; absent in pre-existing telemetry
   out: number;          // output tokens
-}
-
-export interface UsageSnapshot {
-  contextTokens: number;   // last turn's input+cache tokens ≈ live context window size
-  buckets: TokenBuckets;   // summed across the read window — for cache-aware cost
-  model: string | null;
 }
 
 export interface ModelUsage extends TokenBuckets {
@@ -487,8 +492,8 @@ function addUsage(b: TokenBuckets, u: any): void {
  * writes a line per content block (thinking, text, each tool call), and every line
  * of one response repeats that response's message id and usage — counting lines
  * would bill a response once per block. The last line of an id wins; a line
- * without an id is its own turn. Unparseable lines (a tail read can start
- * mid-line) are skipped.
+ * without an id is its own turn. Unparseable lines (one still being written)
+ * are skipped.
  */
 function usageTurns(lines: string[]): Array<{ obj: any; u: any }> {
   const turns: Array<{ obj: any; u: any }> = [];
@@ -507,54 +512,6 @@ function usageTurns(lines: string[]): Array<{ obj: any; u: any }> {
     } catch { /* partial or non-JSON line */ }
   }
   return turns;
-}
-
-const USAGE_TAIL_BYTES = 262144;
-
-/**
- * Read only the tail of the transcript JSONL and pull the most recent usage block.
- * Estimates only: `model` is the LAST turn's billed model (see billedModel), and the
- * whole tail is priced at it.
- */
-export function readUsage(transcriptPath: string | undefined, pricing: Pricing = DEFAULTS.pricing): UsageSnapshot | null {
-  if (!transcriptPath || !existsSync(transcriptPath)) return null;
-  let fd = -1;
-  try {
-    const size = statSync(transcriptPath).size;
-    // Read at most the last USAGE_TAIL_BYTES bytes instead of the whole file —
-    // transcripts grow unbounded and this runs on every prompt when a budget is set.
-    const start = Math.max(0, size - USAGE_TAIL_BYTES);
-    const len = size - start;
-    const buf = Buffer.allocUnsafe(len);
-    fd = openSync(transcriptPath, "r");
-    let read = 0;
-    while (read < len) {
-      const n = readSync(fd, buf, read, len - read, start + read);
-      if (n <= 0) break;
-      read += n;
-    }
-    const turns = usageTurns(buf.toString("utf8", 0, read).split("\n"));
-    if (turns.length === 0) return null;
-    const buckets = emptyBuckets();
-    let model: string | null = null;
-    let contextTokens = 0;
-    for (const { obj, u } of turns) {
-      addUsage(buckets, u);                 // sum across the tail window (each response is billed separately)
-      const turnModel = obj?.message?.model;
-      if (turnModel) model = billedModel(turnModel, u, pricing);
-      contextTokens = promptTokens(u);
-    }
-    return { contextTokens, buckets, model };
-  } catch {
-    return null;
-  } finally {
-    if (fd >= 0) { try { closeSync(fd); } catch { /* already gone */ } }
-  }
-}
-
-/** Cache-aware cost of a tail snapshot. Estimate only, not billing data. */
-export function estimateCostUSD(u: UsageSnapshot, pricing: Pricing = DEFAULTS.pricing): number {
-  return costOfBuckets(u.buckets, u.model, pricing);
 }
 
 /** Accumulate every usage-bearing turn in a JSONL file into `models`, grouped by model. */
@@ -597,8 +554,9 @@ export function readUsageOfFile(filePath: string, pricing: Pricing = DEFAULTS.pr
  * /yeschef:report. Scans the main transcript AND its subagent transcripts, which
  * Claude Code writes to a sibling `<transcript>/subagents/*.jsonl` directory (brigade
  * turns don't appear in the main file — that's where scout/line-cook/expeditor cost
- * lives). Runs once per session (SessionEnd), so full reads are fine here, unlike the
- * tail-only readUsage on the hot path. Buckets are summed per turn because each turn
+ * lives). The budget guard runs it on every prompt as well: a whole 9.5 MB session
+ * scans in about 40 ms, and a tail of the main transcript alone priced a small part
+ * of the spend and none of the brigade's. Buckets are summed per turn because each turn
  * is a separately billed API call, under its billed model (see billedModel), so a
  * model can appear once per rate card. contextTokensLast reflects the MAIN
  * transcript's last turn (the live window), ignoring subagents.
@@ -625,6 +583,11 @@ export function readUsageByModel(
   } catch {
     return null;
   }
+}
+
+/** Estimated cost of every turn in `models`, each at its own rate card. Estimate only, not billing data. */
+export function costOfModels(models: Record<string, ModelUsage>, pricing: Pricing = DEFAULTS.pricing): number {
+  return Object.entries(models).reduce((sum, [model, mu]) => sum + costOfBuckets(mu, model, pricing), 0);
 }
 
 // ---------- shell invocation ----------

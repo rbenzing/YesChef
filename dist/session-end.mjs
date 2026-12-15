@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
 // src/hooks/session-end.ts
-import { readdirSync as readdirSync2, statSync as statSync2, unlinkSync as unlinkSync2 } from "node:fs";
-import { join as join2 } from "node:path";
+import { readdirSync as readdirSync3, statSync as statSync3, unlinkSync as unlinkSync2 } from "node:fs";
+import { join as join3 } from "node:path";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 function readHookInput() {
@@ -146,13 +146,15 @@ var EMPTY_STATE = {
   failures: {},
   progresslessCalls: 0,
   paralysisTripped: false,
+  agentStall: {},
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
   brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
-  compactRecoveryPending: false
+  compactRecoveryPending: false,
+  reseededAt: 0
 };
 function statePath(cwd2, sessionId2) {
   return join(ensureDir(stateDir(cwd2)), `${sessionId2.replace(/[^\w-]/g, "")}.json`);
@@ -266,6 +268,11 @@ function scanUsageInto(filePath, models, tiers, fromSubagentFile, pricing) {
   }
   return { seen: turns.length > 0, contextTokensLast };
 }
+function readUsageOfFile(filePath, pricing = DEFAULTS.pricing) {
+  const models = {};
+  scanUsageInto(filePath, models, emptyTiers(), false, pricing);
+  return { models };
+}
 function readUsageByModel(transcriptPath, pricing = DEFAULTS.pricing) {
   if (!transcriptPath || !existsSync(transcriptPath)) return null;
   try {
@@ -290,17 +297,135 @@ function readUsageByModel(transcriptPath, pricing = DEFAULTS.pricing) {
   }
 }
 
+// src/lib/trace.ts
+import { existsSync as existsSync2, readFileSync as readFileSync2, readdirSync as readdirSync2, statSync as statSync2 } from "node:fs";
+import { basename, join as join2 } from "node:path";
+function resultChars(content) {
+  if (typeof content === "string") return content.length;
+  if (Array.isArray(content)) return content.reduce((n, b) => n + (typeof b?.text === "string" ? b.text.length : 0), 0);
+  return 0;
+}
+function* conversation(file) {
+  const raws = readFileSync2(file, "utf8").split("\n");
+  for (let i = 0; i < raws.length; i++) {
+    if (!raws[i]) continue;
+    let obj;
+    try {
+      obj = JSON.parse(raws[i]);
+    } catch {
+      continue;
+    }
+    if (obj?.type !== void 0 && obj.type !== "assistant" && obj.type !== "user") continue;
+    yield { line: i + 1, msg: obj?.message };
+  }
+}
+function traceTranscript(file, who, pricing = DEFAULTS.pricing) {
+  const calls = [];
+  const byUseId = /* @__PURE__ */ new Map();
+  const found = { text: null, handback: null, promptMax: 0 };
+  const responseOf = /* @__PURE__ */ new Map();
+  let responseCount = 0;
+  for (const { line, msg } of conversation(file)) {
+    if (msg?.usage && typeof msg.usage === "object") found.promptMax = Math.max(found.promptMax, promptTokens(msg.usage));
+    if (!Array.isArray(msg?.content)) continue;
+    let response = 0;
+    if (msg.role === "assistant") {
+      const known = typeof msg.id === "string" ? responseOf.get(msg.id) : void 0;
+      response = known ?? ++responseCount;
+      if (typeof msg.id === "string") responseOf.set(msg.id, response);
+    }
+    for (const b of msg.content) {
+      if (b?.type === "tool_use") {
+        if (typeof b.id === "string" && byUseId.has(b.id)) continue;
+        const call = { line, response, name: String(b.name ?? "?"), input: b.input ?? {}, resultChars: 0, error: false };
+        calls.push(call);
+        if (typeof b.id === "string") byUseId.set(b.id, call);
+        if (call.name === "SubagentHandback" && typeof b.input?.message === "string") found.handback = { line, text: b.input.message };
+      } else if (b?.type === "tool_result") {
+        const call = byUseId.get(b.tool_use_id);
+        if (call) {
+          call.resultChars = resultChars(b.content);
+          call.error = b.is_error === true;
+        }
+      } else if (b?.type === "text" && msg.role === "assistant" && typeof b.text === "string" && b.text.trim()) {
+        found.text = { line, text: b.text };
+      }
+    }
+  }
+  const usage = readUsageOfFile(file, pricing);
+  const models = {};
+  let responses = 0, outTokens = 0, costUSD = 0;
+  for (const [model, mu] of Object.entries(usage.models)) {
+    models[model] = mu.turns;
+    responses += mu.turns;
+    outTokens += mu.out;
+    costUSD += costOfBuckets(mu, model, pricing);
+  }
+  return {
+    id: who.id,
+    type: who.type,
+    description: who.description ?? "",
+    file,
+    models,
+    responses,
+    promptMax: found.promptMax,
+    outTokens,
+    costUSD,
+    calls,
+    final: found.handback ?? found.text
+  };
+}
+function traceSession(transcript, cwd2, pricing = DEFAULTS.pricing) {
+  const sessionId2 = basename(transcript).replace(/\.jsonl$/i, "");
+  const agents = [traceTranscript(transcript, { id: "main", type: "chef" }, pricing)];
+  const subDir = join2(transcript.replace(/\.jsonl$/i, ""), "subagents");
+  if (existsSync2(subDir)) {
+    const subs = [];
+    for (const f of readdirSync2(subDir)) {
+      const id = /^agent-(.+)\.jsonl$/.exec(f)?.[1];
+      if (!id) continue;
+      const file = join2(subDir, f);
+      let meta = {};
+      try {
+        meta = JSON.parse(readFileSync2(join2(subDir, `agent-${id}.meta.json`), "utf8"));
+      } catch {
+      }
+      try {
+        const trace = traceTranscript(file, { id, type: String(meta.agentType ?? "unknown"), description: typeof meta.description === "string" ? meta.description : "" }, pricing);
+        subs.push({ trace, born: statSync2(file).birthtimeMs });
+      } catch {
+      }
+    }
+    agents.push(...subs.sort((a, b) => a.born - b.born).map((s) => s.trace));
+  }
+  const events = {};
+  const telemetryFile = telemetryLogPath(cwd2);
+  try {
+    for (const line of readFileSync2(telemetryFile, "utf8").split("\n")) {
+      if (!line.includes(sessionId2)) continue;
+      try {
+        const e = JSON.parse(line);
+        if (e.session === sessionId2 && typeof e.event === "string") events[e.event] = (events[e.event] ?? 0) + 1;
+      } catch {
+      }
+    }
+  } catch {
+  }
+  return { sessionId: sessionId2, file: transcript, agents, events, telemetryFile };
+}
+
 // src/hooks/session-end.ts
 var OVERFLOW_RETENTION_MS = 7 * 24 * 36e5;
+var BATCH_SCAN_MAX_BYTES = 40 * 1024 * 1024;
 var input = readHookInput();
 var cwd = input.cwd ?? process.cwd();
 var sessionId = input.session_id ?? "unknown";
 try {
   const dir = overflowDir(cwd);
   const now = Date.now();
-  for (const f of readdirSync2(dir)) {
+  for (const f of readdirSync3(dir)) {
     try {
-      if (now - statSync2(join2(dir, f)).mtimeMs > OVERFLOW_RETENTION_MS) unlinkSync2(join2(dir, f));
+      if (now - statSync3(join3(dir, f)).mtimeMs > OVERFLOW_RETENTION_MS) unlinkSync2(join3(dir, f));
     } catch {
     }
   }
@@ -331,8 +456,20 @@ try {
       }
       estCostUSD = Number(total.toFixed(4));
     }
+    let toolCalls = null;
+    let responses = null;
+    try {
+      if (input.transcript_path && statSync3(input.transcript_path).size <= BATCH_SCAN_MAX_BYTES) {
+        const agents = traceSession(input.transcript_path, cwd, cfg.pricing).agents;
+        toolCalls = agents.reduce((n, a) => n + a.calls.length, 0);
+        responses = agents.reduce((n, a) => n + a.responses, 0);
+      }
+    } catch {
+    }
     logEvent(cwd, sessionId, "session-end", {
       turns: state.turn,
+      toolCalls,
+      responses,
       blocked: state.blocked,
       compaction: state.compaction,
       brigade: state.brigade,

@@ -40,7 +40,8 @@ floor is the discipline: never spend a whole turn on ONE discovery call.
 3. **Plan items are the contract.** The stop guard blocks finishing with open
    `- [ ]` items, and after a failing test run. Keep the plan honest: check off
    what's done, and drop an obsolete item by rewriting the plan
-   (`action:"set"`) with a one-line decision note.
+   (`action:"set"`) with a one-line decision note. When the work moves on, set
+   the goal again: a goal nobody retires is handed to every later session.
 
 ## When a guard fires
 

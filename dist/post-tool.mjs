@@ -4,7 +4,7 @@
 import { statSync as statSync2 } from "node:fs";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -154,13 +154,15 @@ var EMPTY_STATE = {
   failures: {},
   progresslessCalls: 0,
   paralysisTripped: false,
+  agentStall: {},
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
   brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
-  compactRecoveryPending: false
+  compactRecoveryPending: false,
+  reseededAt: 0
 };
 function statePath(cwd2, sessionId2) {
   return join(ensureDir(stateDir(cwd2)), `${sessionId2.replace(/[^\w-]/g, "")}.json`);
@@ -217,8 +219,28 @@ function logEvent(cwd2, sessionId2, event, data = {}) {
 function contextScope(input2) {
   return createHash("md5").update(input2.agent_id || input2.transcript_path || "").digest("hex").slice(0, 8);
 }
+function resultDigest(response) {
+  let text;
+  try {
+    text = JSON.stringify(response, (key, value) => /duration|elapsed/i.test(key) ? void 0 : value) ?? "";
+  } catch {
+    text = String(response);
+  }
+  return createHash("md5").update(text).digest("hex").slice(0, 8);
+}
 function hashCall(toolName, toolInput) {
   return createHash("md5").update(toolName + "\0" + JSON.stringify(toolInput ?? {})).digest("hex");
+}
+
+// src/lib/loop.ts
+function stampResult(history, call, digest) {
+  const stamped = `${call}#${digest}`;
+  const fresh = !history.includes(stamped);
+  const at = history.lastIndexOf(call);
+  if (at < 0) return { history, fresh };
+  const next = [...history];
+  next[at] = stamped;
+  return { history: next, fresh };
 }
 
 // src/lib/compact.ts
@@ -401,6 +423,8 @@ function splitSections(text) {
   }
   return out;
 }
+var GOAL_SET_RE = /^\(set (\d{4}-\d{2}-\d{2})\)$/;
+var today = () => (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
 function openPlanItems(text) {
   const sections = splitSections(text);
   return (sections["plan"] ?? []).filter((l) => /^\s*-\s*\[ \]/.test(l)).map((l) => l.replace(/^\s*-\s*\[ \]\s*/, "").trim());
@@ -412,20 +436,25 @@ function compactRecoveryContext(cwd2) {
 ${summary}
 Full notes: mcp__plugin_yeschef_yeschef__notes(action:"read").`;
 }
-function notesSummary(cwd2, maxChars = 1200) {
+var clip = (s, n) => s.length > n ? `${s.slice(0, n - 1)}\u2026` : s;
+function notesSummary(cwd2, maxChars = 1200, now = today()) {
   const text = readNotes(cwd2);
   const sections = splitSections(text);
-  const goal = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset")).join(" ");
+  const goalLines = (sections["goal"] ?? []).map((l) => l.trim()).filter((l) => l && !l.startsWith("(unset"));
+  const setOn = goalLines.map((l) => GOAL_SET_RE.exec(l)?.[1]).find(Boolean);
+  const goal = goalLines.filter((l) => !GOAL_SET_RE.test(l)).join(" ");
   const open = openPlanItems(text);
-  const disc = (sections["discoveries"] ?? []).map((l) => l.trim()).filter(Boolean).slice(-5);
-  const parts = [
-    goal ? `Goal: ${goal}` : "",
+  const head = [
+    goal ? `Goal${setOn ? ` (set ${setOn})` : ""}: ${clip(goal, 300)}` : "",
+    // A goal outlives its work unless someone retires it, and every later session is handed it.
+    goal && !open.length && setOn !== now ? "No plan items are open: if the work has moved on, set the goal for what you are doing now." : "",
     open.length ? `Open plan items:
-${open.slice(0, 8).map((i) => `- [ ] ${i}`).join("\n")}` : "",
-    disc.length ? `Recent discoveries:
-${disc.map((d) => `- ${d}`).join("\n")}` : ""
+${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : ""
   ].filter(Boolean);
-  return parts.join("\n").slice(0, maxChars);
+  const disc = (sections["discoveries"] ?? []).map((l) => l.trim().replace(/^-\s+/, "")).filter(Boolean).slice(-5).map((d) => `- ${clip(d, 240)}`);
+  const render = () => [...head, ...disc.length ? ["Recent discoveries:", ...disc] : []].join("\n");
+  while (disc.length && render().length > maxChars) disc.shift();
+  return render();
 }
 
 // src/hooks/post-tool.ts
@@ -444,6 +473,15 @@ try {
   const hookOut = { hookEventName: input.hook_event_name ?? "PostToolUse" };
   let progress = false;
   const contexts = [];
+  const inAgent = typeof input.agent_id === "string" && input.agent_id !== "";
+  const stall = inAgent ? state.agentStall[scope] ?? { calls: 0, tripped: false } : { calls: state.progresslessCalls, tripped: state.paralysisTripped };
+  const keepStall = () => {
+    if (inAgent) state.agentStall[scope] = stall;
+    else {
+      state.progresslessCalls = stall.calls;
+      state.paralysisTripped = stall.tripped;
+    }
+  };
   if (state.compactRecoveryPending) {
     state.compactRecoveryPending = false;
     const recovery = compactRecoveryContext(cwd);
@@ -472,11 +510,15 @@ try {
         setTestStatus(cwd, true, sessionId);
       }
     }
-    state.progresslessCalls += 1;
+    stall.calls += 1;
+    keepStall();
     saveState(cwd, sessionId, state);
     if (contexts.length) emit({ hookSpecificOutput: { ...hookOut, additionalContext: contexts.join("\n") } });
     emitNothing();
   }
+  const stamped = stampResult(state.calls, `${scope}:${hashCall(tool, input.tool_input)}`, resultDigest(input.tool_response));
+  state.calls = stamped.history;
+  const fresh = stamped.fresh;
   if (tool === "Read") {
     const fp = String(input.tool_input?.file_path ?? "");
     if (fp) {
@@ -502,8 +544,7 @@ try {
     }
   }
   if (tool === "Grep" || tool === "Glob") {
-    const h = `${scope}:${hashCall(tool, input.tool_input)}`;
-    if (state.calls.filter((x) => x === h).length <= 1) progress = true;
+    if (fresh) progress = true;
   }
   if (isShell) {
     const cmd = String(input.tool_input?.command ?? "");
@@ -519,6 +560,7 @@ try {
         delete state.failures[normalizeCmd(cmd)];
       }
     }
+    if (!nonZero && fresh) progress = true;
     const isTest = looksLikeTestCommand(cmd);
     if (isTest) {
       const failing = isTestFailure(text, nonZero);
@@ -556,13 +598,14 @@ try {
     progress = true;
   }
   if (tool === "Agent" || tool === "Task") progress = true;
-  state.progresslessCalls = progress ? 0 : state.progresslessCalls + 1;
-  if (cfg.paralysis.enabled && state.progresslessCalls >= cfg.paralysis.progresslessToolCalls && !state.paralysisTripped) {
-    state.paralysisTripped = true;
-    contexts.push(`[yeschef] PARALYSIS: ${state.progresslessCalls} consecutive tool calls produced no progress (no edits, no new files read, no tests passing). Stop and either (a) report what's blocking you and what you tried, or (b) take one decisive different action. Burning more identical calls is not an option.`);
-    if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "paralysis-tripped", { calls: state.progresslessCalls });
+  stall.calls = progress ? 0 : stall.calls + 1;
+  if (cfg.paralysis.enabled && stall.calls >= cfg.paralysis.progresslessToolCalls && !stall.tripped) {
+    stall.tripped = true;
+    contexts.push(`[yeschef] PARALYSIS: ${stall.calls} consecutive tool calls produced no progress (no edits, nothing new read, found or returned, no tests passing). Stop and either (a) report what's blocking you and what you tried, or (b) take one decisive different action. Burning more identical calls is not an option.`);
+    if (cfg.telemetry.enabled) logEvent(cwd, sessionId, "paralysis-tripped", { calls: stall.calls, ...inAgent ? { agent: input.agent_type ?? "" } : {} });
   }
-  if (progress) state.paralysisTripped = false;
+  if (progress) stall.tripped = false;
+  keepStall();
   saveState(cwd, sessionId, state);
   if (contexts.length) hookOut.additionalContext = contexts.join("\n");
   if (Object.keys(hookOut).length > 1) emit({ hookSpecificOutput: hookOut });

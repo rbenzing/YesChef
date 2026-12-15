@@ -4,7 +4,7 @@
 import { readFileSync as readFileSync2, existsSync as existsSync2 } from "node:fs";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 function projectSlug(cwd2) {
@@ -157,6 +157,9 @@ var t = {
   modelCostSessions: 0,
   turns: 0,
   turnSessions: 0,
+  toolCalls: 0,
+  responses: 0,
+  batchSessions: 0,
   ctxTokensLast: null,
   firstTs: null,
   lastTs: null
@@ -267,6 +270,11 @@ for (const e of sessionEnds.values()) {
     t.turns += e.turns;
     t.turnSessions++;
   }
+  if (typeof e.toolCalls === "number" && typeof e.responses === "number" && e.responses > 0) {
+    t.toolCalls += e.toolCalls;
+    t.responses += e.responses;
+    t.batchSessions++;
+  }
   if (typeof e.contextTokens === "number") t.ctxTokensLast = e.contextTokens;
 }
 t.ctxCompactions = Math.ceil(t.ctxCompactions / 2);
@@ -299,6 +307,10 @@ console.log(`paralysis aborts       : ${t.paralysis}`);
 console.log(`premature stops caught : ${t.stopBlocks}` + (t.stopBlocksRed ? `  (${t.stopBlocksRed} with tests still failing)` : ""));
 console.log(`brigade runs finished  : ${t.brigade}` + (Object.keys(t.brigadeByAgent).length ? `  \xB7  ${top(t.brigadeByAgent, 4)}` : ""));
 if (t.turnSessions > 0) console.log(`turns (last ${t.turnSessions} ended session(s)): ${num(t.turns)} total, ${(t.turns / t.turnSessions).toFixed(1)} avg/session`);
+if (t.batchSessions > 0) {
+  console.log(`tool calls per response: ${(t.toolCalls / t.responses).toFixed(2)}  (${num(t.toolCalls)} calls over ${num(t.responses)} API responses, chef and brigade, ${t.batchSessions} ended session(s))`);
+  console.log(`  each response is one round trip that resends the context: batching raises this number, one call per turn holds it near 1.`);
+}
 if (t.costSessions > 0) {
   console.log(`est. cost (last ${t.costSessions} ended session(s)): $${t.estCost.toFixed(2)} total, $${(t.estCost / t.costSessions).toFixed(2)} avg/session \u2014 estimate, not billing data`);
 }

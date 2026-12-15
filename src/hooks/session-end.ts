@@ -3,8 +3,10 @@
 import { readdirSync, statSync, unlinkSync } from "node:fs";
 import { join } from "node:path";
 import { readHookInput, emitNothing, loadState, loadConfig, logEvent, readUsageByModel, costOfBuckets, overflowDir } from "../lib/core.js";
+import { traceSession } from "../lib/trace.js";
 
 const OVERFLOW_RETENTION_MS = 7 * 24 * 3600_000;
+const BATCH_SCAN_MAX_BYTES = 40 * 1024 * 1024;
 
 const input = readHookInput();
 const cwd = input.cwd ?? process.cwd();
@@ -38,8 +40,23 @@ try {
       }
       estCostUSD = Number(total.toFixed(4));
     }
+    // The method's first rule is to send independent calls together. Calls per API
+    // response, over the chef and every subagent, is how far that happened.
+    let toolCalls: number | null = null;
+    let responses: number | null = null;
+    try {
+      // SessionEnd hooks get 1.5 s and this scan costs about 14 ms per MB: past the cap it
+      // is skipped, so a very long session keeps its end-of-session record.
+      if (input.transcript_path && statSync(input.transcript_path).size <= BATCH_SCAN_MAX_BYTES) {
+        const agents = traceSession(input.transcript_path, cwd, cfg.pricing).agents;
+        toolCalls = agents.reduce((n, a) => n + a.calls.length, 0);
+        responses = agents.reduce((n, a) => n + a.responses, 0);
+      }
+    } catch { /* no transcript to read */ }
     logEvent(cwd, sessionId, "session-end", {
       turns: state.turn,
+      toolCalls,
+      responses,
       blocked: state.blocked,
       compaction: state.compaction,
       brigade: state.brigade,

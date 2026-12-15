@@ -18,7 +18,7 @@ subagents, skills, commands, workflows, statusline**.
 
 | # | BouzéCode lever | BouzéCode mechanism (owns the loop) | YesChef mechanism (plugin surface) |
 |---|---|---|---|
-| 1 | **Fewer turns** | DAG executor, `depends_on`, 3-turn floor (Discover→Read→Act), `GetFolderDescription` | `mise-en-place` skill (batch discipline, 3-turn floor); `folder_desc` + `batch_digest` MCP tools (one call = a whole Discover turn); per-turn chef's reminder via `UserPromptSubmit` |
+| 1 | **Fewer turns** | DAG executor, `depends_on`, 3-turn floor (Discover→Read→Act), `GetFolderDescription` | house rule 1, injected at SessionStart (batch discipline, 3-turn floor; the `mise-en-place` skill is the long form a person can load); `folder_desc` + `batch_digest` MCP tools (one call = a whole Discover turn); per-turn chef's reminder via `UserPromptSubmit` |
 | 2 | **Less context** | ContextGC tool (trash/keep_snippets/notes), 50-line snippet wrapping, methodology note + 20k structural compaction, tool-result truncation, pytest compaction | **Prevention over cleanup**: brigade subagents absorb bulk reads and return digests; `PostToolUse → updatedToolOutput` compacts test output and truncates oversized shell spew, Bash or PowerShell (overflow → file + pointer); `notes` MCP tool = shared mise-en-place scratchpad with structural compaction; duplicate-read guardrail |
 | 3 | **Less output** | "Think ≤15 lines then ACT" injection, thinking overflow cap | "Act once you know enough" house rule + skill; compact digest contracts for subagent final outputs. Thinking depth itself is the session's effort setting (thinking is always on for Opus 5.5 and the Fable models) |
 | 4 | **Cache prices** | Fixed block order with `cache_control` breakpoints | Claude Code owns caching natively. YesChef only avoids *breaking* it: stable injection text, append-only placement, no system-prompt churn mid-session |
@@ -58,7 +58,7 @@ subagents, skills, commands, workflows, statusline**.
    ┌─────────────────────────────────────────────┐
    │  MCP "kitchen" server (bundled, stdio)      │
    │  folder_desc · batch_digest · notes ·       │
-   │  run_tests · trace                          │
+   │  run_tests · trace · porter                 │
    └─────────────────────────────────────────────┘
               ▲
    ┌──────────┴──────────────────────────────────┐
@@ -86,14 +86,20 @@ spend down; both at once is the point.
   reports), `researcher` (one angle of an external question), `sous-chef`
   (sonnet; behavior analyst: reads transcripts and telemetry, names the mechanism
   behind a bad or costly run, proposes the smallest fix and its test; edits
-  only when ticketed, and only in this repo). Plugin agents can't carry `hooks`/`mcpServers`/`permissionMode`
+  only when ticketed, and only in this repo), `porter` (haiku; no shell: files or
+  bins what agents left in the project through the `porter` tool, which cannot
+  delete). Plugin agents can't carry `hooks`/`mcpServers`/`permissionMode`
   (ignored by design); they inherit the session's MCP tools, which is all we need.
 - **skills/** — `mise-en-place` (the methodology: batch discipline, 3-turn floor,
   notes contract, act-once-you-know-enough), `brigade` (delegation playbook + digest
-  contracts).
+  contracts). Both are reference text a person loads by name
+  (`disable-model-invocation`): the model never loaded either on its own, so the
+  method reaches it through the SessionStart house rules instead.
 - **commands/** — `/yeschef:prep` (index + open notes), `/yeschef:cook` (run the
   full-service workflow), `/yeschef:report` (savings/telemetry report),
-  `/yeschef:86` (clear stuck state).
+  `/yeschef:86` (clear stuck state), `/yeschef:porter` (clear what agents left in
+  the project: keep it in `.yeschef/walk-in/` with an index, or move it to
+  `.yeschef/bin/`; only `/yeschef:porter empty` deletes).
 - **workflows/** — `full-service.js`, invoked via the Workflow tool with
   `scriptPath: ${CLAUDE_PLUGIN_ROOT}/workflows/full-service.js`.
 - **hooks/** + **dist/** — bundled zero-dependency Node scripts (see §4).

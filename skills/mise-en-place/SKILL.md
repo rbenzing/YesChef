@@ -1,6 +1,7 @@
 ---
 name: mise-en-place
-description: The YesChef working method for any multi-step task - coding, research, or iterative work - batch discovery, 3-turn floor, shared notes, token thrift. Use at the START of any non-trivial task (feature, bug fix, refactor, investigation, research question, multi-cycle iteration) to set up the work correctly, and whenever unsure how to keep context lean.
+description: The YesChef working method for any multi-step task - batch discovery, 3-turn floor, shared notes, token thrift. Reference text; load it with /yeschef:mise-en-place.
+disable-model-invocation: true
 ---
 
 # Mise en place — everything in its place before you cook

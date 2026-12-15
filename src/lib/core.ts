@@ -297,10 +297,11 @@ const runningDir = (cwd: string): string => join(stateDir(cwd), "running");
  * SubagentStop. A file per agent needs no read-modify-write, so hooks running in
  * parallel cannot lose or resurrect it the way they can a counter in the session state.
  */
-export function markSubagent(cwd: string, sessionId: string, agentId: string, running: boolean): void {
+export function markSubagent(cwd: string, sessionId: string, agentId: string, running: boolean, agentType = ""): void {
   try {
     const name = `${safeId(sessionId)}.${safeId(agentId)}`;
-    if (running) writeFileSync(join(ensureDir(runningDir(cwd)), name), "");
+    // The marker holds the agent's type, so the porter can tell its own marker from a cook's.
+    if (running) writeFileSync(join(ensureDir(runningDir(cwd)), name), agentType);
     else unlinkSync(join(runningDir(cwd), name));
   } catch { /* a lost marker only costs the stop guard its patience */ }
 }
@@ -313,6 +314,25 @@ export function subagentsRunning(cwd: string, sessionId: string): number {
     for (const f of readdirSync(dir)) {
       if (!f.startsWith(`${safeId(sessionId)}.`)) continue;
       if (Date.now() - statSync(join(dir, f)).mtimeMs > RUNNING_MAX_AGE_MS) { try { unlinkSync(join(dir, f)); } catch { /* gone already */ } continue; }
+      n++;
+    }
+  } catch { /* none were ever started */ }
+  return n;
+}
+
+/**
+ * Subagents still running in this project, in any session, leaving out the types
+ * `except` matches. The porter asks this before it moves a file: a cook that is
+ * still working may be about to read what it wrote.
+ */
+export function cooksRunning(cwd: string, except?: RegExp): number {
+  let n = 0;
+  try {
+    const dir = runningDir(cwd);
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (Date.now() - statSync(p).mtimeMs > RUNNING_MAX_AGE_MS) continue;
+      if (except?.test(readFileSync(p, "utf8"))) continue;
       n++;
     }
   } catch { /* none were ever started */ }

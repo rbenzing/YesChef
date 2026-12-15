@@ -1,9 +1,10 @@
-// The YesChef kitchen: a bundled stdio MCP server exposing five token-thrift tools.
+// The YesChef kitchen: a bundled stdio MCP server exposing six token-thrift tools.
 //   folder_desc  — pre-indexed annotated repo tree (BouzéCode's GetFolderDescription)
 //   batch_digest — many discovery ops in ONE tool call (the Discover turn, collapsed)
 //   notes        — shared mise-en-place scratchpad (goal/plan/discoveries/decisions)
 //   run_tests    — test runner with compacted output (failures only, or a one-liner)
 //   trace        — behavior digest of a session's agents, read from its transcripts
+//   porter       — find what agents left in the project; store, bin or restore it (never deletes)
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
@@ -16,6 +17,7 @@ import { readNotes, setSection, appendToSection, checkPlanItem, maybeCompact, SE
 import { compactTestOutput, truncateGeneric, isTestFailure } from "../lib/compact.js";
 import { loadConfig, overflowDir, logEvent, buildShellCommand, canonicalDrive, setTestStatus } from "../lib/core.js";
 import { findTranscript, traceSession, renderSession, renderAgent, renderFind, renderLine } from "../lib/trace.js";
+import { scan, renderScan, move, restore, renderMoves } from "../lib/porter.js";
 
 // One notes namespace per project (not per session) — baked into the notes lib.
 const cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -150,6 +152,23 @@ server.tool(
     if (line !== undefined) return text(renderLine(traced, agent ?? "main", line, find));
     if (find) return text(renderFind(traced, find, agent));
     return text(agent ? renderAgent(traced, agent) : renderSession(traced));
+  }
+);
+
+server.tool(
+  "porter",
+  "Find what agents left behind in the project and move it out of the way without deleting anything. scan lists the files an agent created with the Write tool that git does not track (with who left each), untracked files of unknown origin, how many files the walk-in holds, and the size of the bin. store moves files into .yeschef/walk-in/ under their original relative paths and records the note for each in its INDEX.md; bin moves them to .yeschef/bin/<batch>/; restore puts a stored or binned file back where it came from, and refuses if something is there now. store and bin take only files an agent created through Write and that git does not track; a directory path takes every such file beneath it, and a path under .yeschef/walk-in/ can be binned. Both are refused while other subagents are still running. Nothing here deletes: the user empties the bin with /yeschef:porter empty.",
+  {
+    action: z.enum(["scan", "store", "bin", "restore"]).describe("scan the project | store in the walk-in | move to the bin | restore to the original path"),
+    paths: z.array(z.string()).max(200).optional().describe("Project-relative files or directories; required for store, bin and restore"),
+    note: z.string().optional().describe("Required for store: one line saying what the file is and how to use it"),
+  },
+  async ({ action, paths, note }) => {
+    if (action === "scan") return text(renderScan(scan(cwd)));
+    if (!paths?.length) return text(`error: ${action} needs paths`);
+    const result = action === "restore" ? restore(cwd, paths) : move(cwd, paths, action, { note });
+    logEvent(cwd, "mcp", "porter", { action, moved: result.moved.length, refused: result.refused.length });
+    return text(renderMoves(result));
   }
 );
 

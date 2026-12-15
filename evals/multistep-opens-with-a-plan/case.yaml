@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: mise-triggers-on-multistep
+name: multistep-opens-with-a-plan
 context:
   scaffold_script: seed.sh

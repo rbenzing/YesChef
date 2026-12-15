@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/hooks/post-tool.ts
-import { statSync as statSync2 } from "node:fs";
+import { statSync as statSync3 } from "node:fs";
 
 // src/lib/core.ts
 import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, readdirSync, unlinkSync } from "node:fs";
@@ -457,6 +457,58 @@ ${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : ""
   return render();
 }
 
+// src/lib/porter.ts
+import {
+  appendFileSync as appendFileSync2,
+  copyFileSync,
+  existsSync as existsSync3,
+  mkdirSync as mkdirSync2,
+  readFileSync as readFileSync3,
+  readdirSync as readdirSync2,
+  realpathSync,
+  renameSync as renameSync2,
+  rmSync,
+  rmdirSync,
+  statSync as statSync2,
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync4
+} from "node:fs";
+import { basename, dirname, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
+var WALK_IN = ".yeschef/walk-in";
+var INDEX = `${WALK_IN}/INDEX.md`;
+var PROTECTED = /* @__PURE__ */ new Set([".git", ".claude", ".yeschef"]);
+var LEDGER_COMPACT_BYTES = 512 * 1024;
+function real(p) {
+  const tail = [];
+  for (let cur = resolve2(p); ; ) {
+    try {
+      return join4(realpathSync.native(cur), ...tail);
+    } catch {
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return resolve2(p);
+    tail.unshift(basename(cur));
+    cur = parent;
+  }
+}
+var isProtected = (rel) => PROTECTED.has(rel.split("/")[0]);
+function relInProject(cwd2, file) {
+  const abs = resolve2(cwd2, file);
+  const rel = relative(real(cwd2), join4(real(dirname(abs)), basename(abs)));
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return rel.split(sep).join("/");
+}
+var ledgerPath = (cwd2) => join4(stateDir(cwd2), "porter-ledger.jsonl");
+function recordCreated(cwd2, file, by) {
+  try {
+    const rel = relInProject(cwd2, file);
+    if (!rel || isProtected(rel)) return;
+    ensureDir(stateDir(cwd2));
+    appendFileSync2(ledgerPath(cwd2), JSON.stringify({ ts: (/* @__PURE__ */ new Date()).toISOString(), path: rel, by }) + "\n");
+  } catch {
+  }
+}
+
 // src/hooks/post-tool.ts
 var input = readHookInput();
 var cwd = input.cwd ?? process.cwd();
@@ -525,7 +577,7 @@ try {
       const key = `${scope}|${fp}|${input.tool_input?.offset ?? 0}|${input.tool_input?.limit ?? 0}`;
       let mtime = 0;
       try {
-        mtime = statSync2(fp).mtimeMs;
+        mtime = statSync3(fp).mtimeMs;
       } catch {
       }
       const rec = state.reads[key];
@@ -537,6 +589,9 @@ try {
   if (tool === "Edit" || tool === "Write" || tool === "NotebookEdit") {
     progress = true;
     const fp = String(input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? "");
+    if (fp && tool === "Write" && input.tool_response?.type === "create") {
+      recordCreated(process.env.CLAUDE_PROJECT_DIR || cwd, fp, input.agent_type || "chef");
+    }
     if (fp) {
       for (const key of Object.keys(state.reads)) {
         if (key.slice(9).startsWith(`${fp}|`)) delete state.reads[key];

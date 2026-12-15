@@ -1,6 +1,6 @@
 ---
 name: scout
-description: Cheap, fast codebase exploration. Use PROACTIVELY whenever a task needs more than ~2 file reads to understand — locating code, mapping a subsystem, tracing a call path, finding usages. Read-only; returns a compact digest with file:line pointers, never raw file dumps.
+description: Cheap, fast codebase exploration. Use when exploration cannot be bounded up front — you don't know which files hold the answer, or reading them would put more in your context than the answer needs: locating code, mapping a subsystem, tracing a call path, finding usages. Read-only; returns a compact digest with file:line pointers, never raw file dumps.
 tools: Read, Glob, Grep, mcp__plugin_yeschef_yeschef__folder_desc, mcp__plugin_yeschef_yeschef__batch_digest, mcp__plugin_yeschef_yeschef__notes
 model: haiku
 effort: medium

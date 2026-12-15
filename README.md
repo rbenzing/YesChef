@@ -33,7 +33,7 @@ Agentic context grows quadratically: every turn resends the whole history, so a 
 ## ✨ Features
 
 - Token-thrift MCP tools and pre-indexed folder digests
-- Subagent brigade for isolated bulk work (scout, line-cook, expeditor, researcher), plus a sous-chef that studies how the brigade behaved and tunes it
+- Subagent brigade for isolated bulk work (scout, line-cook, expeditor, researcher), plus a sous-chef that studies how the brigade behaved and tunes it, and a porter that clears up what agents leave behind
 - Hook points: session-start, user-prompt, pre-tool, post-tool, stop, compact, subagent, session-end
 - Loop guard, duplicate-read guard, stop guard, and configurable enforcement dials
 - Workflows: scripted Discover→Plan→Cook→Verify and Research→Cross-check→Synthesize
@@ -83,11 +83,11 @@ Optional statusline (context %, cost, tokens trimmed, waste blocked): add to `~/
 | Layer | Pieces | What it does |
 |---|---|---|
 | **Hooks** | session-start, user-prompt, pre-tool, post-tool, stop, compact, subagent, session-end | Seed house rules; short reminder; loop guard; duplicate-read blocking |
-| **MCP tools** | `folder_desc`, `batch_digest`, `notes`, `run_tests`, `trace` | Pre-indexed repo tree in a few hundred tokens; many glob/grep/read ops in ONE call; shared mise-en-place scratchpad; compacted test runs; a per-agent behavior digest of a session |
-| **Brigade** (subagents) | `scout` (haiku, read-only), `line-cook`, `expeditor`, `researcher`, `sous-chef` | Bulk exploration/implementation/verification/research in isolated contexts — results compacted before returning. `sous-chef` reviews how the brigade behaved, from transcripts and telemetry, and proposes fixes |
+| **MCP tools** | `folder_desc`, `batch_digest`, `notes`, `run_tests`, `trace`, `porter` | Pre-indexed repo tree in a few hundred tokens; many glob/grep/read ops in ONE call; shared mise-en-place scratchpad; compacted test runs; a per-agent behavior digest of a session; finding, keeping or binning the files agents left in the project (it moves, never deletes) |
+| **Brigade** (subagents) | `scout` (haiku, read-only), `line-cook`, `expeditor`, `researcher`, `sous-chef`, `porter` (haiku, no shell) | Bulk exploration/implementation/verification/research in isolated contexts — results compacted before returning. `sous-chef` reviews how the brigade behaved, from transcripts and telemetry, and proposes fixes. `porter` clears the scratch scripts, logs and stray notes agents created: worth keeping goes to `.yeschef/walk-in/` with an index, waste to `.yeschef/bin/`, durable findings into the notes |
 | **Workflows** | `full-service.js`, `research-service.js` | Scripted Discover→Plan→Cook→Verify and Angles→Sweep→Cross-check→Synthesize; intermediate results live in script variables |
 | **Skills** | `mise-en-place`, `brigade` | The methodology and delegation playbook |
-| **Commands** | `/yeschef:prep`, `/yeschef:cook`, `/yeschef:research`, `/yeschef:iterate`, `/yeschef:report`, `/yeschef:eighty-six` | Prep the kitchen · full coding service · cited research service · iterations · reporting · abort |
+| **Commands** | `/yeschef:prep`, `/yeschef:cook`, `/yeschef:research`, `/yeschef:iterate`, `/yeschef:report`, `/yeschef:eighty-six`, `/yeschef:porter` | Prep the kitchen · full coding service · cited research service · iterations · reporting · abort · clean up after agents (`restore <path>` puts a file back; only `empty` deletes) |
 
 ---
 

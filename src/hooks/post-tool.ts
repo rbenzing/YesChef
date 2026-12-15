@@ -10,6 +10,7 @@ import {
 import { stampResult } from "../lib/loop.js";
 import { compactTestOutput, truncateGeneric, looksLikeTestCommand, extractResponseText, isTestFailure, showsGreenTestRun, type CompactResult } from "../lib/compact.js";
 import { compactRecoveryContext } from "../lib/notes.js";
+import { recordCreated } from "../lib/porter.js";
 
 const input = readHookInput();
 const cwd = input.cwd ?? process.cwd();
@@ -104,6 +105,11 @@ try {
   if (tool === "Edit" || tool === "Write" || tool === "NotebookEdit") {
     progress = true;
     const fp = String(input.tool_input?.file_path ?? input.tool_input?.notebook_path ?? "");
+    // The porter's ledger: which files an agent brought into the project, and which agent.
+    // The ledger belongs to the project, not to wherever the shell has since cd'd.
+    if (fp && tool === "Write" && input.tool_response?.type === "create") {
+      recordCreated(process.env.CLAUDE_PROJECT_DIR || cwd, fp, input.agent_type || "chef");
+    }
     if (fp) {
       // invalidate this file's read records in EVERY scope (key = scope|fp|off|lim, scope is 8 hex chars)
       for (const key of Object.keys(state.reads)) {

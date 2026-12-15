@@ -1,6 +1,7 @@
 ---
 name: brigade
-description: The YesChef delegation playbook - which work goes to the scout, line-cook, expeditor, researcher and sous-chef subagents, how to write their tickets, and how to run parallel service. Use when a task spans multiple files or subsystems, needs heavy exploration or web research, has parallelizable parts, or when a run went wrong or cost too much.
+description: The YesChef delegation playbook - which work goes to the scout, line-cook, expeditor, researcher, porter and sous-chef subagents, how to write their tickets, and how to run parallel service. Reference text; load it with /yeschef:brigade.
+disable-model-invocation: true
 ---
 
 # Run the brigade — delegation that saves tokens instead of spending them
@@ -13,10 +14,11 @@ scratch and burns more than it saves. The difference is the ticket.
 
 | Brigade member | Send them | They return |
 |---|---|---|
-| `scout` (cheap model) | any exploration needing >2 reads: "where is X", "map Y", "trace Z" | ≤40-line digest, file:line pointers |
+| `scout` (cheap model) | exploration you cannot bound up front - you don't know which files hold the answer, or reading them would put more in your context than the answer needs: "where is X", "map Y", "trace Z" | ≤40-line digest, file:line pointers |
 | `line-cook` | one well-specified change with pointers attached | compact DONE/BLOCKED + changes + test result |
 | `expeditor` | "verify the change set against the goal" — always, before declaring done | PASS/FAIL verdict with evidence |
 | `researcher` | one ANGLE of an external question (docs, APIs, prior art, comparisons) | compact digest: claims + source URLs + confidence tags |
+| `porter` (cheap model) | "clear the pass" after cooks have finished: it files or bins the scratch scripts, logs and stray notes they left, and never deletes | one-line tally, then what was stored, binned, left, and what the user must decide |
 | `sous-chef` | a run that went wrong or cost too much (name the session or agent), or "make this part of YesChef more efficient" | findings tied to the transcript, plus the smallest change to a brief, prompt or guard and how to test it |
 
 ## Writing a ticket (the briefing IS the savings)
@@ -49,7 +51,7 @@ src/auth/login.ts:40-55. Don't touch token TTLs. Verify: npx vitest run src/auth
 
 ## Rules
 
-1. Don't delegate what one narrow read answers (delegation has overhead too).
+1. Don't delegate what one batch of reads answers (delegation has overhead too).
 2. Never spawn two cooks on overlapping files.
 3. Everything the brigade learns flows through `mcp__plugin_yeschef_yeschef__notes` — it is the
    shared pass between stations. Subagents append to it and you read it after;

@@ -2984,7 +2984,7 @@ var require_compile = __commonJS({
       const schOrFunc = root.refs[ref];
       if (schOrFunc)
         return schOrFunc;
-      let _sch = resolve3.call(this, root, ref);
+      let _sch = resolve4.call(this, root, ref);
       if (_sch === void 0) {
         const schema = (_a3 = root.localRefs) === null || _a3 === void 0 ? void 0 : _a3[ref];
         const { schemaId } = this.opts;
@@ -3011,7 +3011,7 @@ var require_compile = __commonJS({
     function sameSchemaEnv(s1, s2) {
       return s1.schema === s2.schema && s1.root === s2.root && s1.baseId === s2.baseId;
     }
-    function resolve3(root, ref) {
+    function resolve4(root, ref) {
       let sch;
       while (typeof (sch = this.refs[ref]) == "string")
         ref = sch;
@@ -3875,7 +3875,7 @@ var require_fast_uri = __commonJS({
       }
       return uri;
     }
-    function resolve3(baseURI, relativeURI, options) {
+    function resolve4(baseURI, relativeURI, options) {
       const schemelessOptions = options ? Object.assign({ scheme: "null" }, options) : { scheme: "null" };
       const {
         parsed: baseParsed,
@@ -3911,50 +3911,50 @@ var require_fast_uri = __commonJS({
       schemelessOptions.skipEscape = true;
       return serialize(resolved, schemelessOptions);
     }
-    function resolveComponent(base, relative, options, skipNormalization) {
+    function resolveComponent(base, relative2, options, skipNormalization) {
       const target2 = {};
       if (!skipNormalization) {
         base = parse3(serialize(base, options), options);
-        relative = parse3(serialize(relative, options), options);
+        relative2 = parse3(serialize(relative2, options), options);
       }
       options = options || {};
-      if (!options.tolerant && relative.scheme) {
-        target2.scheme = relative.scheme;
-        target2.userinfo = relative.userinfo;
-        target2.host = relative.host;
-        target2.port = relative.port;
-        target2.path = removeDotSegments(relative.path || "");
-        target2.query = relative.query;
+      if (!options.tolerant && relative2.scheme) {
+        target2.scheme = relative2.scheme;
+        target2.userinfo = relative2.userinfo;
+        target2.host = relative2.host;
+        target2.port = relative2.port;
+        target2.path = removeDotSegments(relative2.path || "");
+        target2.query = relative2.query;
       } else {
-        if (relative.userinfo !== void 0 || relative.host !== void 0 || relative.port !== void 0) {
-          target2.userinfo = relative.userinfo;
-          target2.host = relative.host;
-          target2.port = relative.port;
-          target2.path = removeDotSegments(relative.path || "");
-          target2.query = relative.query;
+        if (relative2.userinfo !== void 0 || relative2.host !== void 0 || relative2.port !== void 0) {
+          target2.userinfo = relative2.userinfo;
+          target2.host = relative2.host;
+          target2.port = relative2.port;
+          target2.path = removeDotSegments(relative2.path || "");
+          target2.query = relative2.query;
         } else {
-          if (!relative.path) {
+          if (!relative2.path) {
             target2.path = base.path;
-            if (relative.query !== void 0) {
-              target2.query = relative.query;
+            if (relative2.query !== void 0) {
+              target2.query = relative2.query;
             } else {
               target2.query = base.query;
             }
           } else {
-            if (relative.path[0] === "/") {
-              target2.path = removeDotSegments(relative.path);
+            if (relative2.path[0] === "/") {
+              target2.path = removeDotSegments(relative2.path);
             } else {
               const baseHasAuthority = base.userinfo !== void 0 || base.host !== void 0 || base.port !== void 0;
               if (baseHasAuthority && !base.path) {
-                target2.path = "/" + relative.path;
+                target2.path = "/" + relative2.path;
               } else if (!base.path) {
-                target2.path = relative.path;
+                target2.path = relative2.path;
               } else {
-                target2.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative.path;
+                target2.path = base.path.slice(0, base.path.lastIndexOf("/") + 1) + relative2.path;
               }
               target2.path = base.scheme === void 0 && !baseHasAuthority && target2.path[0] !== "/" ? removeDotSegmentsRelative(target2.path) : removeDotSegments(target2.path);
             }
-            target2.query = relative.query;
+            target2.query = relative2.query;
           }
           target2.userinfo = base.userinfo;
           target2.host = base.host;
@@ -3962,7 +3962,7 @@ var require_fast_uri = __commonJS({
         }
         target2.scheme = base.scheme;
       }
-      target2.fragment = relative.fragment;
+      target2.fragment = relative2.fragment;
       return target2;
     }
     function equal(uriA, uriB, options) {
@@ -4266,7 +4266,7 @@ var require_fast_uri = __commonJS({
     var fastUri = {
       SCHEMES,
       normalize,
-      resolve: resolve3,
+      resolve: resolve4,
       resolveComponent,
       equal,
       serialize,
@@ -15954,7 +15954,7 @@ var recursive = /* @__PURE__ */ new WeakMap();
 var NONE = 0;
 var ASSUMED = 1;
 var PROVEN = 2;
-function isRecursive(inst, stack, resolve3) {
+function isRecursive(inst, stack, resolve4) {
   const cached2 = recursive.get(inst);
   if (cached2 !== void 0)
     return cached2 ? PROVEN : NONE;
@@ -15964,7 +15964,7 @@ function isRecursive(inst, stack, resolve3) {
   let result = NONE;
   const check2 = (child) => {
     if (result !== PROVEN && child?._zod) {
-      const answer = isRecursive(child, stack, resolve3);
+      const answer = isRecursive(child, stack, resolve4);
       if (answer > result)
         result = answer;
     }
@@ -15975,7 +15975,7 @@ function isRecursive(inst, stack, resolve3) {
       const desc = Object.getOwnPropertyDescriptor(sh, key);
       if (spread && !desc.enumerable)
         continue;
-      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve3) : NONE;
+      const child = desc.get ? ASSUMED : desc.value?._zod ? isRecursive(desc.value, stack, resolve4) : NONE;
       if (child > answer)
         answer = child;
     }
@@ -16039,7 +16039,7 @@ function isRecursive(inst, stack, resolve3) {
       break;
     // `$ZodLazy` caches its inner on the def, so a resolved edge is followed exactly
     case "lazy": {
-      const inner = def._cachedInner ?? (resolve3 ? inst._zod.innerType : void 0);
+      const inner = def._cachedInner ?? (resolve4 ? inst._zod.innerType : void 0);
       merge2(inner ? isRecursive(inner, stack, false) : ASSUMED);
       break;
     }
@@ -34477,7 +34477,7 @@ var Protocol = class {
           return;
         }
         const pollInterval = task2.pollInterval ?? this._options?.defaultTaskPollInterval ?? 1e3;
-        await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
+        await new Promise((resolve4) => setTimeout(resolve4, pollInterval));
         options?.signal?.throwIfAborted();
       }
     } catch (error62) {
@@ -34494,7 +34494,7 @@ var Protocol = class {
    */
   request(request, resultSchema, options) {
     const { relatedRequestId, resumptionToken, onresumptiontoken, task, relatedTask } = options ?? {};
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       const earlyReject = (error62) => {
         reject(error62);
       };
@@ -34572,7 +34572,7 @@ var Protocol = class {
           if (!parseResult.success) {
             reject(parseResult.error);
           } else {
-            resolve3(parseResult.data);
+            resolve4(parseResult.data);
           }
         } catch (error62) {
           reject(error62);
@@ -34834,12 +34834,12 @@ var Protocol = class {
       }
     } catch {
     }
-    return new Promise((resolve3, reject) => {
+    return new Promise((resolve4, reject) => {
       if (signal.aborted) {
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
         return;
       }
-      const timeoutId = setTimeout(resolve3, interval);
+      const timeoutId = setTimeout(resolve4, interval);
       signal.addEventListener("abort", () => {
         clearTimeout(timeoutId);
         reject(new McpError(ErrorCode.InvalidRequest, "Request cancelled"));
@@ -35970,7 +35970,7 @@ var McpServer = class {
     let task = createTaskResult.task;
     const pollInterval = task.pollInterval ?? 5e3;
     while (task.status !== "completed" && task.status !== "failed" && task.status !== "cancelled") {
-      await new Promise((resolve3) => setTimeout(resolve3, pollInterval));
+      await new Promise((resolve4) => setTimeout(resolve4, pollInterval));
       const updatedTask = await extra.taskStore.getTask(taskId);
       if (!updatedTask) {
         throw new McpError(ErrorCode.InternalError, `Task ${taskId} not found during polling`);
@@ -36634,12 +36634,12 @@ var StdioServerTransport = class {
     this.onclose?.();
   }
   send(message) {
-    return new Promise((resolve3) => {
+    return new Promise((resolve4) => {
       const json2 = serializeMessage(message);
       if (this._stdout.write(json2)) {
-        resolve3();
+        resolve4();
       } else {
-        this._stdout.once("drain", resolve3);
+        this._stdout.once("drain", resolve4);
       }
     });
   }
@@ -36647,8 +36647,8 @@ var StdioServerTransport = class {
 
 // src/mcp/server.ts
 import { execFile } from "node:child_process";
-import { existsSync as existsSync5 } from "node:fs";
-import { resolve as resolve2, sep as sep2 } from "node:path";
+import { existsSync as existsSync6 } from "node:fs";
+import { resolve as resolve3, sep as sep3 } from "node:path";
 
 // src/lib/folderdesc.ts
 import { readdirSync as readdirSync2, readFileSync as readFileSync2, statSync as statSync2, existsSync as existsSync2, writeFileSync as writeFileSync2, mkdirSync as mkdirSync2 } from "node:fs";
@@ -36788,6 +36788,21 @@ function setTestStatus(cwd2, failing, sessionId) {
   }
 }
 var RUNNING_MAX_AGE_MS = 6 * 36e5;
+var runningDir = (cwd2) => join(stateDir(cwd2), "running");
+function cooksRunning(cwd2, except) {
+  let n = 0;
+  try {
+    const dir = runningDir(cwd2);
+    for (const f of readdirSync(dir)) {
+      const p = join(dir, f);
+      if (Date.now() - statSync(p).mtimeMs > RUNNING_MAX_AGE_MS) continue;
+      if (except?.test(readFileSync(p, "utf8"))) continue;
+      n++;
+    }
+  } catch {
+  }
+  return n;
+}
 var WALK_IGNORE = /* @__PURE__ */ new Set([
   "node_modules",
   ".git",
@@ -37767,10 +37782,337 @@ ${b.text.slice(-LINE_TAIL)}`);
   return out.join("\n");
 }
 
+// src/lib/porter.ts
+import { execFileSync } from "node:child_process";
+import {
+  appendFileSync as appendFileSync2,
+  copyFileSync,
+  existsSync as existsSync5,
+  mkdirSync as mkdirSync3,
+  readFileSync as readFileSync6,
+  readdirSync as readdirSync5,
+  realpathSync,
+  renameSync as renameSync2,
+  rmSync,
+  rmdirSync,
+  statSync as statSync5,
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync5
+} from "node:fs";
+import { basename as basename3, dirname, isAbsolute, join as join7, relative, resolve as resolve2, sep as sep2 } from "node:path";
+var WALK_IN = ".yeschef/walk-in";
+var BIN = ".yeschef/bin";
+var INDEX = `${WALK_IN}/INDEX.md`;
+var PROTECTED = /* @__PURE__ */ new Set([".git", ".claude", ".yeschef"]);
+var PORTER_TYPE = /(^|:)porter$/;
+var LEDGER_COMPACT_BYTES = 512 * 1024;
+var INDEX_HEAD = "# Walk-in\n\nFiles agents left behind that are worth keeping. Each sits under this folder at the path it had in the project.\n\n";
+function real(p) {
+  const tail = [];
+  for (let cur = resolve2(p); ; ) {
+    try {
+      return join7(realpathSync.native(cur), ...tail);
+    } catch {
+    }
+    const parent = dirname(cur);
+    if (parent === cur) return resolve2(p);
+    tail.unshift(basename3(cur));
+    cur = parent;
+  }
+}
+var fold = (p) => process.platform === "win32" ? p.toLowerCase() : p;
+var isProtected = (rel) => PROTECTED.has(rel.split("/")[0]);
+var under = (path, dir) => fold(path) === fold(dir) || fold(path).startsWith(fold(dir) + "/");
+var isFile = (p) => {
+  try {
+    return statSync5(p).isFile();
+  } catch {
+    return false;
+  }
+};
+var sizeOf = (p) => {
+  try {
+    return statSync5(p).size;
+  } catch {
+    return 0;
+  }
+};
+function relInProject(cwd2, file2) {
+  const abs = resolve2(cwd2, file2);
+  const rel = relative(real(cwd2), join7(real(dirname(abs)), basename3(abs)));
+  if (!rel || rel.startsWith("..") || isAbsolute(rel)) return null;
+  return rel.split(sep2).join("/");
+}
+function filesUnder(dir, prefix = "") {
+  let names;
+  try {
+    names = readdirSync5(dir);
+  } catch {
+    return [];
+  }
+  return names.flatMap((name) => {
+    const p = join7(dir, name);
+    const rel = prefix ? `${prefix}/${name}` : name;
+    try {
+      return statSync5(p).isDirectory() ? filesUnder(p, rel) : [rel];
+    } catch {
+      return [];
+    }
+  });
+}
+var ledgerPath = (cwd2) => join7(stateDir(cwd2), "porter-ledger.jsonl");
+function readLedger(cwd2) {
+  const claims = /* @__PURE__ */ new Map();
+  let raw = "";
+  try {
+    raw = readFileSync6(ledgerPath(cwd2), "utf8");
+  } catch {
+    return claims;
+  }
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    try {
+      const c = JSON.parse(line);
+      if (typeof c.path === "string") claims.set(fold(c.path), c);
+    } catch {
+    }
+  }
+  return claims;
+}
+function git(cwd2, args) {
+  try {
+    const out = execFileSync("git", ["-c", "core.quotepath=off", ...args, "-z"], {
+      cwd: cwd2,
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+      timeout: 15e3,
+      maxBuffer: 128 * 1024 * 1024
+    });
+    return out.split("\0").filter(Boolean);
+  } catch {
+    return null;
+  }
+}
+function walkInEntries(cwd2) {
+  try {
+    return readFileSync6(join7(cwd2, INDEX), "utf8").split("\n").filter((l) => l.startsWith("- `"));
+  } catch {
+    return [];
+  }
+}
+function scan(cwd2) {
+  const ledger = readLedger(cwd2);
+  const live = [...ledger.values()].filter((c) => !isProtected(c.path) && isFile(join7(cwd2, c.path)));
+  const trackedList = git(cwd2, ["ls-files"]);
+  const tracked = new Set((trackedList ?? []).map(fold));
+  const left = live.filter((c) => !tracked.has(fold(c.path))).map((c) => ({ ...c, bytes: sizeOf(join7(cwd2, c.path)) })).sort((a, b) => a.path.localeCompare(b.path));
+  const claimed = new Set(left.map((c) => fold(c.path)));
+  const unclaimed = (trackedList ? git(cwd2, ["ls-files", "--others", "--exclude-standard"]) ?? [] : []).filter((p) => !isProtected(p) && !claimed.has(fold(p))).map((p) => ({ path: p, bytes: sizeOf(join7(cwd2, p)) }));
+  try {
+    if (statSync5(ledgerPath(cwd2)).size > LEDGER_COMPACT_BYTES) {
+      writeFileSync5(ledgerPath(cwd2), left.map(({ path, by, ts }) => JSON.stringify({ ts, path, by }) + "\n").join(""));
+    }
+  } catch {
+  }
+  const binRoot = join7(cwd2, BIN);
+  let batches = 0, files = 0, bytes = 0;
+  for (const batch of batchesOf(cwd2)) {
+    batches++;
+    for (const f of filesUnder(join7(binRoot, batch))) {
+      files++;
+      bytes += sizeOf(join7(binRoot, batch, f));
+    }
+  }
+  return {
+    git: trackedList !== null,
+    left,
+    unclaimed,
+    stored: walkInEntries(cwd2).length,
+    bin: { batches, files, bytes },
+    busy: cooksRunning(cwd2, PORTER_TYPE)
+  };
+}
+function batchesOf(cwd2) {
+  try {
+    return readdirSync5(join7(cwd2, BIN)).filter((n) => {
+      try {
+        return statSync5(join7(cwd2, BIN, n)).isDirectory();
+      } catch {
+        return false;
+      }
+    }).sort();
+  } catch {
+    return [];
+  }
+}
+var kb = (bytes) => bytes < 1024 ? `${bytes} B` : `${(bytes / 1024).toFixed(1)} KB`;
+function renderScan(s, listMax = 60) {
+  const out = [];
+  out.push(`LEFT BY AGENTS (${s.left.length}) - created by an agent, not tracked by git; store, bin or leave each:`);
+  for (const l of s.left.slice(0, listMax)) out.push(`  ${l.path} \xB7 ${kb(l.bytes)} \xB7 ${l.by} \xB7 ${l.ts.slice(0, 10)}`);
+  if (s.left.length > listMax) out.push(`  \u2026 ${s.left.length - listMax} more`);
+  if (!s.git) {
+    out.push("UNCLAIMED: not a git project, so files of unknown origin cannot be told from the user's own; none are listed.");
+  } else {
+    out.push(`UNCLAIMED (${s.unclaimed.length}) - untracked, origin unknown (a shell command, a script, or the user); only the user can send these: /yeschef:porter <path>`);
+    for (const u of s.unclaimed.slice(0, listMax)) out.push(`  ${u.path} \xB7 ${kb(u.bytes)}`);
+    if (s.unclaimed.length > listMax) out.push(`  \u2026 ${s.unclaimed.length - listMax} more`);
+  }
+  out.push(`WALK-IN: ${s.stored} file(s) kept${s.stored ? `, indexed in ${INDEX}` : ""}`);
+  out.push(`BIN: ${s.bin.files} file(s), ${kb(s.bin.bytes)} in ${s.bin.batches} batch(es)${s.bin.files ? " - the user empties it with /yeschef:porter empty" : ""}`);
+  if (s.busy) out.push(`BUSY: ${s.busy} other subagent(s) still running - store and bin are refused until they finish`);
+  return out.join("\n");
+}
+function storage(cwd2, dir) {
+  const abs = join7(cwd2, dir);
+  mkdirSync3(abs, { recursive: true });
+  if (!existsSync5(join7(abs, ".gitignore"))) writeFileSync5(join7(abs, ".gitignore"), "*\n");
+}
+function moveFile(cwd2, from, to) {
+  const src = join7(cwd2, from), dst = join7(cwd2, to);
+  mkdirSync3(dirname(dst), { recursive: true });
+  try {
+    renameSync2(src, dst);
+  } catch (e) {
+    if (e?.code !== "EXDEV") throw e;
+    copyFileSync(src, dst);
+    unlinkSync2(src);
+  }
+  const root = resolve2(cwd2);
+  for (let d = dirname(src); d.startsWith(root + sep2); d = dirname(d)) {
+    try {
+      rmdirSync(d);
+    } catch {
+      break;
+    }
+  }
+}
+function setIndexLine(cwd2, rel, line) {
+  const lines = walkInEntries(cwd2).filter((l) => !l.startsWith(`- \`${rel}\` `));
+  if (line) lines.push(line);
+  if (lines.length) writeFileSync5(join7(cwd2, INDEX), INDEX_HEAD + lines.join("\n") + "\n");
+  else try {
+    unlinkSync2(join7(cwd2, INDEX));
+  } catch {
+  }
+}
+var batchId = () => (/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-");
+function move(cwd2, paths, dest, opts = {}) {
+  const result = { moved: [], refused: [] };
+  const refuseAll = (why) => ({ moved: [], refused: paths.map((path) => ({ path, why })) });
+  const note = (opts.note ?? "").replace(/\s+/g, " ").trim().slice(0, 200);
+  if (dest === "store" && !note) return refuseAll("store needs a note: one line saying what the file is and how to use it");
+  const s = scan(cwd2);
+  if (s.busy) return refuseAll(`${s.busy} other subagent(s) still running: wait for them, or clear stale markers with /yeschef:eighty-six`);
+  const origin = new Map(s.left.map((l) => [l.path, l.by]));
+  if (opts.any) for (const u of s.unclaimed) origin.set(u.path, "unknown");
+  const batch = batchId();
+  const date5 = (/* @__PURE__ */ new Date()).toISOString().slice(0, 10);
+  for (const path of paths) {
+    const rel = relInProject(cwd2, path);
+    if (!rel) {
+      result.refused.push({ path, why: "outside the project" });
+      continue;
+    }
+    if (under(rel, WALK_IN) && rel !== WALK_IN) {
+      if (dest !== "bin") {
+        result.refused.push({ path, why: "already in the walk-in" });
+        continue;
+      }
+      const kept = filesUnder(join7(cwd2, WALK_IN)).filter((f) => f !== ".gitignore" && f !== "INDEX.md" && under(`${WALK_IN}/${f}`, rel));
+      if (!kept.length) {
+        result.refused.push({ path, why: "no such file in the walk-in" });
+        continue;
+      }
+      storage(cwd2, BIN);
+      for (const f of kept) {
+        try {
+          moveFile(cwd2, `${WALK_IN}/${f}`, `${BIN}/${batch}/${f}`);
+          setIndexLine(cwd2, f, null);
+          result.moved.push({ from: `${WALK_IN}/${f}`, to: `${BIN}/${batch}/${f}` });
+        } catch (e) {
+          result.refused.push({ path: `${WALK_IN}/${f}`, why: String(e?.code ?? e?.message ?? e) });
+        }
+      }
+      continue;
+    }
+    if (isProtected(rel)) {
+      result.refused.push({ path, why: "protected (.git, .claude and .yeschef are never moved)" });
+      continue;
+    }
+    const matches = [...origin.keys()].filter((p) => under(p, rel));
+    if (!matches.length) {
+      const why = !existsSync5(join7(cwd2, rel)) ? "no such file" : s.unclaimed.some((u) => under(u.path, rel)) ? "origin unknown: only the user can send it, with /yeschef:porter <path>" : "not a leftover: tracked by git, ignored, or not created by an agent";
+      result.refused.push({ path, why });
+      continue;
+    }
+    storage(cwd2, dest === "store" ? WALK_IN : BIN);
+    for (const p of matches) {
+      const to = dest === "store" ? `${WALK_IN}/${p}` : `${BIN}/${batch}/${p}`;
+      try {
+        if (dest === "store" && existsSync5(join7(cwd2, to))) {
+          storage(cwd2, BIN);
+          moveFile(cwd2, to, `${BIN}/${batch}/${p}`);
+        }
+        moveFile(cwd2, p, to);
+        if (dest === "store") setIndexLine(cwd2, p, `- \`${p}\` - ${note} (left by ${origin.get(p)}, ${date5})`);
+        result.moved.push({ from: p, to });
+      } catch (e) {
+        result.refused.push({ path: p, why: String(e?.code ?? e?.message ?? e) });
+      }
+    }
+  }
+  return result;
+}
+function restore(cwd2, paths) {
+  const result = { moved: [], refused: [] };
+  const held = [
+    ...filesUnder(join7(cwd2, WALK_IN)).filter((f) => f !== ".gitignore" && f !== "INDEX.md").map((f) => ({ at: `${WALK_IN}/${f}`, orig: f, kept: true })),
+    ...batchesOf(cwd2).reverse().flatMap((b) => filesUnder(join7(cwd2, BIN, b)).map((f) => ({ at: `${BIN}/${b}/${f}`, orig: f, kept: false })))
+  ];
+  for (const path of paths) {
+    const rel = relInProject(cwd2, path);
+    if (!rel) {
+      result.refused.push({ path, why: "outside the project" });
+      continue;
+    }
+    let matches = isProtected(rel) ? held.filter((h) => under(h.at, rel)) : held.filter((h) => under(h.orig, rel));
+    if (matches.length) {
+      const first = matches[0];
+      const source = first.kept ? WALK_IN : first.at.split("/").slice(0, 3).join("/");
+      matches = matches.filter((h) => under(h.at, source));
+    }
+    if (!matches.length) {
+      result.refused.push({ path, why: "not in the walk-in or the bin" });
+      continue;
+    }
+    for (const h of matches) {
+      if (existsSync5(join7(cwd2, h.orig))) {
+        result.refused.push({ path: h.at, why: `something is at ${h.orig} now` });
+        continue;
+      }
+      try {
+        moveFile(cwd2, h.at, h.orig);
+        if (h.kept) setIndexLine(cwd2, h.orig, null);
+        result.moved.push({ from: h.at, to: h.orig });
+      } catch (e) {
+        result.refused.push({ path: h.at, why: String(e?.code ?? e?.message ?? e) });
+      }
+    }
+  }
+  return result;
+}
+function renderMoves(r) {
+  const out = [`moved ${r.moved.length}, refused ${r.refused.length}`];
+  for (const m of r.moved) out.push(`  ${m.from} -> ${m.to}`);
+  for (const x of r.refused) out.push(`  REFUSED ${x.path}: ${x.why}`);
+  return out.join("\n");
+}
+
 // src/mcp/server.ts
 var cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 var cfg = loadConfig(cwd);
-var VERSION = true ? "0.8.0" : "0.0.0-dev";
+var VERSION = true ? "0.9.0" : "0.0.0-dev";
 var server = new McpServer({ name: "yeschef", version: VERSION });
 function text(s) {
   return { content: [{ type: "text", text: s }] };
@@ -37784,11 +38126,11 @@ server.tool(
     refresh: external_exports.boolean().optional().describe("Force rebuild, ignoring the cache")
   },
   async ({ path, depth, refresh }) => {
-    const root = resolve2(cwd, path ?? "");
-    if (!(root === resolve2(cwd) || root.startsWith(resolve2(cwd) + sep2))) {
+    const root = resolve3(cwd, path ?? "");
+    if (!(root === resolve3(cwd) || root.startsWith(resolve3(cwd) + sep3))) {
       return text(`error: path escapes the project root (${path})`);
     }
-    if (!existsSync5(root)) return text(`error: no such directory: ${path}`);
+    if (!existsSync6(root)) return text(`error: no such directory: ${path}`);
     return text(getFolderDescription(root, depth ?? 3, refresh ?? false));
   }
 );
@@ -37880,6 +38222,22 @@ server.tool(
     if (line !== void 0) return text(renderLine(traced, agent ?? "main", line, find));
     if (find) return text(renderFind(traced, find, agent));
     return text(agent ? renderAgent(traced, agent) : renderSession(traced));
+  }
+);
+server.tool(
+  "porter",
+  "Find what agents left behind in the project and move it out of the way without deleting anything. scan lists the files an agent created with the Write tool that git does not track (with who left each), untracked files of unknown origin, how many files the walk-in holds, and the size of the bin. store moves files into .yeschef/walk-in/ under their original relative paths and records the note for each in its INDEX.md; bin moves them to .yeschef/bin/<batch>/; restore puts a stored or binned file back where it came from, and refuses if something is there now. store and bin take only files an agent created through Write and that git does not track; a directory path takes every such file beneath it, and a path under .yeschef/walk-in/ can be binned. Both are refused while other subagents are still running. Nothing here deletes: the user empties the bin with /yeschef:porter empty.",
+  {
+    action: external_exports.enum(["scan", "store", "bin", "restore"]).describe("scan the project | store in the walk-in | move to the bin | restore to the original path"),
+    paths: external_exports.array(external_exports.string()).max(200).optional().describe("Project-relative files or directories; required for store, bin and restore"),
+    note: external_exports.string().optional().describe("Required for store: one line saying what the file is and how to use it")
+  },
+  async ({ action, paths, note }) => {
+    if (action === "scan") return text(renderScan(scan(cwd)));
+    if (!paths?.length) return text(`error: ${action} needs paths`);
+    const result = action === "restore" ? restore(cwd, paths) : move(cwd, paths, action, { note });
+    logEvent(cwd, "mcp", "porter", { action, moved: result.moved.length, refused: result.refused.length });
+    return text(renderMoves(result));
   }
 );
 var transport = new StdioServerTransport();

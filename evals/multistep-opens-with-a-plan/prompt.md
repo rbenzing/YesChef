@@ -1,7 +1,7 @@
 ---
-name: mise-triggers-on-multistep
-description: A non-trivial multi-file task should open with the mise-en-place method - goal/plan in notes and batched discovery - instead of ad-hoc serial exploration.
-tags: [smoke, skills, mise-en-place]
+name: multistep-opens-with-a-plan
+description: A non-trivial multi-file task should open with batched discovery and a concrete plan, instead of ad-hoc serial exploration.
+tags: [smoke, method]
 runs: 3
 max_turns: 12
 allowed_tools: [Read, Glob, Grep, Skill, Agent]

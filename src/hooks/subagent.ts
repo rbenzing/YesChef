@@ -16,7 +16,7 @@ try {
   const starting = (input.hook_event_name ?? "") === "SubagentStart";
   // Which subagents are running is kept as marker files, not in the session state:
   // see markSubagent. Without an agent_id there is nothing to name the marker by.
-  if (typeof input.agent_id === "string" && input.agent_id) markSubagent(cwd, sessionId, input.agent_id, starting);
+  if (typeof input.agent_id === "string" && input.agent_id) markSubagent(cwd, sessionId, input.agent_id, starting, String(agent));
   if (!starting) {
     const state = loadState(cwd, sessionId);
     state.brigade.finished += 1;

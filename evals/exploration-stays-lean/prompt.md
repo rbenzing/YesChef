@@ -1,7 +1,7 @@
 ---
-name: brigade-delegates-exploration
-description: Broad exploration spanning many files should be delegated to the scout subagent, whose digest keeps raw file content out of the main context, rather than read inline.
-tags: [skills, brigade, delegation]
+name: exploration-stays-lean
+description: An exploration spanning several files should get a grounded answer from a bounded number of reads, each file once. Handing it to the scout is one way to pass, not the only one.
+tags: [method, exploration]
 runs: 3
 max_turns: 12
 allowed_tools: [Read, Glob, Grep, Skill, Agent]

@@ -20,6 +20,7 @@ const entries = {
   "mcp-server": "src/mcp/server.ts",
   "report": "src/report.ts",
   "eighty-six": "src/eighty-six.ts",
+  "porter": "src/porter.ts",
 };
 
 rmSync("dist", { recursive: true, force: true });

@@ -3,6 +3,7 @@
 import { readHookInput, emit, emitNothing, loadConfig, logEvent, loadState, saveState } from "../lib/core.js";
 import { getFolderDescription } from "../lib/folderdesc.js";
 import { notesSummary } from "../lib/notes.js";
+import { walkInEntries, WALK_IN } from "../lib/porter.js";
 
 const HOUSE_RULES = `[yeschef] Kitchen open. House rules (token thrift + clean context):
 1. BATCH: fire all independent Glob/Grep/Read calls as parallel tool_use blocks in ONE message. Target: Discover → Read → Act in 3 turns. The mcp__plugin_yeschef_yeschef__batch_digest tool runs many discovery ops in a single call.
@@ -24,6 +25,8 @@ try {
   } catch { /* index unavailable — rules still land */ }
   const summary = notesSummary(cwd); // the shared kitchen notes — the only file the notes tool writes
   if (summary) parts.push("", `Mise en place (resumed notes):\n${summary}`);
+  const kept = walkInEntries(cwd).length;
+  if (kept) parts.push("", `Walk-in: ${kept} file(s) kept from earlier work, each listed with what it is for in ${WALK_IN}/INDEX.md. Check it before writing a scratch script or re-deriving a finding.`);
   if (summary && input.source === "compact") {
     // This start IS the post-compaction re-seed; the PostCompact relay would repeat it.
     const state = loadState(cwd, sessionId);

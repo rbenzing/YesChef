@@ -187,10 +187,10 @@ function saveState(cwd2, sessionId2, s) {
 var RUNNING_MAX_AGE_MS = 6 * 36e5;
 var safeId = (id) => id.replace(/[^\w-]/g, "");
 var runningDir = (cwd2) => join(stateDir(cwd2), "running");
-function markSubagent(cwd2, sessionId2, agentId, running) {
+function markSubagent(cwd2, sessionId2, agentId, running, agentType = "") {
   try {
     const name = `${safeId(sessionId2)}.${safeId(agentId)}`;
-    if (running) writeFileSync(join(ensureDir(runningDir(cwd2)), name), "");
+    if (running) writeFileSync(join(ensureDir(runningDir(cwd2)), name), agentType);
     else unlinkSync(join(runningDir(cwd2), name));
   } catch {
   }
@@ -218,7 +218,7 @@ var agent = input.agent_type ?? input.subagent_type;
 if (!agent) emitNothing();
 try {
   const starting = (input.hook_event_name ?? "") === "SubagentStart";
-  if (typeof input.agent_id === "string" && input.agent_id) markSubagent(cwd, sessionId, input.agent_id, starting);
+  if (typeof input.agent_id === "string" && input.agent_id) markSubagent(cwd, sessionId, input.agent_id, starting, String(agent));
   if (!starting) {
     const state = loadState(cwd, sessionId);
     state.brigade.finished += 1;

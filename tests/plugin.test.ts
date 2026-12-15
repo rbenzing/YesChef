@@ -33,9 +33,32 @@ describe("hook matchers", () => {
   });
 });
 
+// The model never loaded either skill on its own (0 of 42 recorded sessions, and no
+// eval run of the released plugin), so their descriptions cost every session for nothing.
+// They are reference text a person loads by name; the house rules carry the method.
+describe("skills", () => {
+  it("are offered to the user only, not to the model", () => {
+    const skills = sources.filter(({ p }) => p.endsWith("SKILL.md"));
+    expect(skills.length).toBe(2);
+    for (const { p, text } of skills) {
+      expect(text.split(/^---$/m)[1], p).toMatch(/^disable-model-invocation: true$/m);
+    }
+  });
+});
+
+// A command that deletes must be typed by a person, never chosen by the model.
+describe("commands that delete", () => {
+  it("cannot be invoked by the model", () => {
+    for (const name of ["eighty-six.md", "porter.md"]) {
+      const text = readFileSync(join(ROOT, "commands", name), "utf8");
+      expect(text.split(/^---$/m)[1], name).toMatch(/^disable-model-invocation: true$/m);
+    }
+  });
+});
+
 describe("plugin MCP tool references", () => {
   it("finds the registered tools", () => {
-    expect([...registered].sort()).toEqual(["batch_digest", "folder_desc", "notes", "run_tests", "trace"]);
+    expect([...registered].sort()).toEqual(["batch_digest", "folder_desc", "notes", "porter", "run_tests", "trace"]);
   });
 
   it("never uses a non-plugin yeschef MCP prefix", () => {

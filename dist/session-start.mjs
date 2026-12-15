@@ -405,6 +405,34 @@ ${open.slice(0, 8).map((i) => `- [ ] ${clip(i, 160)}`).join("\n")}` : ""
   return render();
 }
 
+// src/lib/porter.ts
+import {
+  appendFileSync as appendFileSync2,
+  copyFileSync,
+  existsSync as existsSync4,
+  mkdirSync as mkdirSync3,
+  readFileSync as readFileSync4,
+  readdirSync as readdirSync3,
+  realpathSync,
+  renameSync as renameSync2,
+  rmSync,
+  rmdirSync,
+  statSync as statSync3,
+  unlinkSync as unlinkSync2,
+  writeFileSync as writeFileSync4
+} from "node:fs";
+import { basename as basename2, dirname, isAbsolute, join as join4, relative, resolve as resolve2, sep } from "node:path";
+var WALK_IN = ".yeschef/walk-in";
+var INDEX = `${WALK_IN}/INDEX.md`;
+var LEDGER_COMPACT_BYTES = 512 * 1024;
+function walkInEntries(cwd2) {
+  try {
+    return readFileSync4(join4(cwd2, INDEX), "utf8").split("\n").filter((l) => l.startsWith("- `"));
+  } catch {
+    return [];
+  }
+}
+
 // src/hooks/session-start.ts
 var HOUSE_RULES = `[yeschef] Kitchen open. House rules (token thrift + clean context):
 1. BATCH: fire all independent Glob/Grep/Read calls as parallel tool_use blocks in ONE message. Target: Discover \u2192 Read \u2192 Act in 3 turns. The mcp__plugin_yeschef_yeschef__batch_digest tool runs many discovery ops in a single call.
@@ -426,6 +454,8 @@ try {
   const summary = notesSummary(cwd);
   if (summary) parts.push("", `Mise en place (resumed notes):
 ${summary}`);
+  const kept = walkInEntries(cwd).length;
+  if (kept) parts.push("", `Walk-in: ${kept} file(s) kept from earlier work, each listed with what it is for in ${WALK_IN}/INDEX.md. Check it before writing a scratch script or re-deriving a finding.`);
   if (summary && input.source === "compact") {
     const state = loadState(cwd, sessionId);
     state.compactRecoveryPending = false;

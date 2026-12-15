@@ -1,4 +1,4 @@
 schema_version: "1.1"
-name: brigade-delegates-exploration
+name: exploration-stays-lean
 context:
   scaffold_script: seed.sh

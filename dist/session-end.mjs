@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 
 // src/hooks/session-end.ts
-import { readdirSync as readdirSync2, statSync as statSync2, unlinkSync } from "node:fs";
+import { readdirSync as readdirSync2, statSync as statSync2, unlinkSync as unlinkSync2 } from "node:fs";
 import { join as join2 } from "node:path";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 function readHookInput() {
@@ -47,7 +47,6 @@ var DEFAULTS = {
   notes: { compactAtChars: 2e4 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -150,7 +149,7 @@ var EMPTY_STATE = {
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
-  brigade: { active: 0, finished: 0 },
+  brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
   compactRecoveryPending: false
@@ -168,6 +167,7 @@ function loadState(cwd2, sessionId2) {
   }
 }
 var READS_RETENTION_MS = 60 * 6e4;
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
 function telemetryLogPath(cwd2) {
   return join(yeschefHome(), "logs", `${projectSlug(cwd2)}.jsonl`);
 }
@@ -300,7 +300,7 @@ try {
   const now = Date.now();
   for (const f of readdirSync2(dir)) {
     try {
-      if (now - statSync2(join2(dir, f)).mtimeMs > OVERFLOW_RETENTION_MS) unlinkSync(join2(dir, f));
+      if (now - statSync2(join2(dir, f)).mtimeMs > OVERFLOW_RETENTION_MS) unlinkSync2(join2(dir, f));
     } catch {
     }
   }

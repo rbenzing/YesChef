@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -49,7 +49,6 @@ var DEFAULTS = {
   notes: { compactAtChars: 2e4 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -152,7 +151,7 @@ var EMPTY_STATE = {
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
-  brigade: { active: 0, finished: 0 },
+  brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
   compactRecoveryPending: false
@@ -200,6 +199,28 @@ function getTestStatus(cwd2, maxAgeMs) {
   } catch {
     return null;
   }
+}
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
+var safeId = (id) => id.replace(/[^\w-]/g, "");
+var runningDir = (cwd2) => join(stateDir(cwd2), "running");
+function subagentsRunning(cwd2, sessionId2) {
+  let n = 0;
+  try {
+    const dir = runningDir(cwd2);
+    for (const f of readdirSync(dir)) {
+      if (!f.startsWith(`${safeId(sessionId2)}.`)) continue;
+      if (Date.now() - statSync(join(dir, f)).mtimeMs > RUNNING_MAX_AGE_MS) {
+        try {
+          unlinkSync(join(dir, f));
+        } catch {
+        }
+        continue;
+      }
+      n++;
+    }
+  } catch {
+  }
+  return n;
 }
 function telemetryLogPath(cwd2) {
   return join(yeschefHome(), "logs", `${projectSlug(cwd2)}.jsonl`);
@@ -259,6 +280,7 @@ function openPlanItems(text) {
 
 // src/hooks/stop.ts
 var TEST_STATUS_MAX_AGE_MS = 6 * 36e5;
+var BACKSTOP_BLOCKS = 2;
 var input = readHookInput();
 var cwd = input.cwd ?? process.cwd();
 var sessionId = input.session_id ?? "unknown";
@@ -274,7 +296,8 @@ try {
   if (cfg.enforcement.stopGuard === "off") allowStop("dial-off");
   if (input.stop_hook_active === true) allowStop("already-blocked-this-cycle");
   if (state.paralysisTripped) allowStop("paralysis");
-  if (state.stopBlocks >= cfg.stop.maxConsecutiveBlocks) allowStop("max-blocks-reached");
+  if (state.stopBlocks >= BACKSTOP_BLOCKS) allowStop("max-blocks-reached");
+  if (subagentsRunning(cwd, sessionId) > 0) allowStop("brigade-working");
   const open = openPlanItems(readNotes(cwd));
   const reasons = [];
   if (open.length > 0) {
@@ -283,7 +306,7 @@ ${open.slice(0, 5).map((i) => `- [ ] ${i}`).join("\n")}${open.length > 5 ? `
   \u2026and ${open.length - 5} more` : ""}`);
   }
   const tests = getTestStatus(cwd, TEST_STATUS_MAX_AGE_MS);
-  if (tests?.failing) {
+  if (tests?.failing && (!tests.session || tests.session === sessionId)) {
     reasons.push("The last test run was FAILING.");
   }
   if (reasons.length > 0) {

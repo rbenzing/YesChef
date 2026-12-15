@@ -17,6 +17,7 @@ async function brigade(type, prompt, opts) {
   try {
     return await agent(prompt, Object.assign({}, o, { agentType: type }))
   } catch (e) {
+    log(type + " agent unavailable (" + (e && e.message ? e.message : e) + "): a default agent takes its ticket")
     return await agent(
       `You are acting as the YesChef ${type}. Contract: compact digest, claims with source URLs and confidence tags, no page dumps.\n\n` + prompt,
       o

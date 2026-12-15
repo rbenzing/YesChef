@@ -94,6 +94,16 @@ export function isTestFailure(output: string, exitCodeNonZero: boolean): boolean
   return looksFailed && !looksGreen;
 }
 
+// A passing summary in the output of a command not known to be a test runner. It
+// needs a count or a runner's own all-clear line: any output can hold a line that
+// starts "ok", which GREEN_SUMMARY accepts from a command known to run tests.
+const GREEN_COUNT = /(\b[1-9]\d* (passed|passing)\b|\bAll tests passed\b|\btest result: ok\b)/i;
+
+/** Did a wrapper script (`npm run verify`, `make check`) just run the tests green? */
+export function showsGreenTestRun(output: string): boolean {
+  return GREEN_COUNT.test(output) && !isTestFailure(output, false);
+}
+
 export function compactTestOutput(
   output: string,
   exitCodeNonZero: boolean,

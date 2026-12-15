@@ -3,21 +3,23 @@
 // and merges YesChef session state (waste blocked, compaction savings, brigade).
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { stateDir, type SessionState } from "./lib/core.js";
+import { stateDir, subagentsRunning, type SessionState } from "./lib/core.js";
 
-function latestState(cwd: string, sessionId?: string): SessionState | null {
+/** The session's state, or the most recently written one when the session is not named; `id` says whose it is. */
+function latestState(cwd: string, sessionId?: string): { state: SessionState; id: string } | null {
   try {
     const dir = stateDir(cwd);
     if (sessionId) {
-      try { return JSON.parse(readFileSync(join(dir, `${sessionId.replace(/[^\w-]/g, "")}.json`), "utf8")); } catch { /* fall through */ }
+      const id = sessionId.replace(/[^\w-]/g, "");
+      try { return { state: JSON.parse(readFileSync(join(dir, `${id}.json`), "utf8")), id }; } catch { /* fall through */ }
     }
     const files = readdirSync(dir).filter((f) => f.endsWith(".json") && !f.startsWith("notes"));
-    let best: { p: string; m: number } | null = null;
+    let best: { f: string; m: number } | null = null;
     for (const f of files) {
       const m = statSync(join(dir, f)).mtimeMs;
-      if (!best || m > best.m) best = { p: join(dir, f), m };
+      if (!best || m > best.m) best = { f, m };
     }
-    return best ? JSON.parse(readFileSync(best.p, "utf8")) : null;
+    return best ? { state: JSON.parse(readFileSync(join(dir, best.f), "utf8")), id: best.f.replace(/\.json$/, "") } : null;
   } catch {
     return null;
   }
@@ -43,7 +45,8 @@ const ctxPct = pick(input, [
   "context.used_percent", "context.filled_percent", "context_window.used_percent", "context_usage_percent",
 ]);
 
-const s = latestState(String(cwd), pick(input, ["session_id"]) ?? undefined);
+const found = latestState(String(cwd), pick(input, ["session_id"]) ?? undefined);
+const s = found?.state;
 
 const parts: string[] = ["👨‍🍳 yeschef"];
 if (model) {
@@ -57,7 +60,8 @@ if (s) {
   if (saved > 0) parts.push(`trimmed ~${saved >= 4000 ? Math.round(saved / 4000) + "k" : Math.round(saved / 4)} tok`);
   const blocked = (s.blocked?.loops ?? 0) + (s.blocked?.dupReads ?? 0);
   if (blocked > 0) parts.push(`86'd ${blocked}`);
-  if ((s.brigade?.active ?? 0) > 0) parts.push(`${s.brigade.active} cook${s.brigade.active > 1 ? "s" : ""} on`);
+  const cooks = subagentsRunning(String(cwd), found!.id);
+  if (cooks > 0) parts.push(`${cooks} cook${cooks > 1 ? "s" : ""} on`);
   if (s.paralysisTripped) parts.push("⚠ stalled");
 }
 process.stdout.write(parts.join(" | "));

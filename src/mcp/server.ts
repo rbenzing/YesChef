@@ -81,7 +81,7 @@ server.tool(
 
 server.tool(
   "notes",
-  "The project's shared mise-en-place notes (sections goal / plan / discoveries / decisions). They persist across sessions and every brigade subagent reads them. read returns the whole file; set replaces one section; append adds lines to it; check marks the first open '- [ ]' plan item containing the given text (case-insensitive) as '- [x]'. The stop guard blocks finishing while '- [ ]' items remain in plan. Above a size threshold the notes are compacted: duplicate lines dropped, checked items replaced by a count, older discoveries archived.",
+  "The project's shared mise-en-place notes (sections goal / plan / discoveries / decisions). They persist across sessions and are shared with the brigade: subagents append what they learn, and the expeditor reads them before verifying. read returns the whole file; set replaces one section; append adds lines to it; check marks the first open '- [ ]' plan item containing the given text (case-insensitive) as '- [x]'. The stop guard blocks finishing while '- [ ]' items remain in plan. Above a size threshold the notes are compacted: duplicate lines dropped, checked items replaced by a count, older discoveries archived.",
   {
     action: z.enum(["read", "set", "append", "check"]).describe("read all | set a section | append to a section | check off a plan item"),
     section: z.enum(SECTIONS).optional().describe("Required for set/append"),

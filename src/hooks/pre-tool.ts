@@ -3,7 +3,7 @@
 // deny only clear waste, always teach the cheaper alternative, honor the dials.
 import { statSync } from "node:fs";
 import { readHookInput, emit, emitNothing, loadConfig, loadState, saveState, hashCall, contextScope, logEvent } from "../lib/core.js";
-import { detectLoop, pushCall, LOOP_WARNING } from "../lib/loop.js";
+import { detectLoop, ownCalls, pushOwnCall, LOOP_WARNING } from "../lib/loop.js";
 
 const input = readHookInput();
 const cwd = input.cwd ?? process.cwd();
@@ -12,7 +12,7 @@ const tool = input.tool_name ?? "";
 const cfg = loadConfig(cwd);
 // Guard ledgers are per-context: a subagent's reads/loops must not count
 // against the parent conversation's (and vice versa).
-const scope = contextScope(input.transcript_path);
+const scope = contextScope(input);
 
 function deny(reason: string): never {
   emit({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
@@ -27,8 +27,8 @@ try {
   // ---- loop guard ----
   if (cfg.enforcement.loopGuard !== "off") {
     const h = `${scope}:${hashCall(tool, input.tool_input)}`;
-    const verdict = detectLoop(state.calls, h, cfg.loop.maxCycleSize, cfg.loop.repeatsToBlock);
-    state.calls = pushCall(state.calls, h, cfg.loop.windowSize);
+    const verdict = detectLoop(ownCalls(state.calls, scope), h, cfg.loop.maxCycleSize, cfg.loop.repeatsToBlock);
+    state.calls = pushOwnCall(state.calls, scope, h, cfg.loop.windowSize);
     if (verdict.looping) {
       state.blocked.loops += 1;
       saveState(cwd, sessionId, state);

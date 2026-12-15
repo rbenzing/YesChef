@@ -7,7 +7,7 @@ import {
   readHookInput, emit, emitNothing, loadConfig, loadState, saveState, logEvent, overflowDir,
   hashCall, contextScope, setTestStatus,
 } from "../lib/core.js";
-import { compactTestOutput, truncateGeneric, looksLikeTestCommand, extractResponseText, isTestFailure, type CompactResult } from "../lib/compact.js";
+import { compactTestOutput, truncateGeneric, looksLikeTestCommand, extractResponseText, isTestFailure, showsGreenTestRun, type CompactResult } from "../lib/compact.js";
 import { compactRecoveryContext } from "../lib/notes.js";
 
 const input = readHookInput();
@@ -18,7 +18,7 @@ const tool = input.tool_name ?? "";
 // tool_input.command and return { stdout, stderr, interrupted }.
 const isShell = tool === "Bash" || tool === "PowerShell";
 const cfg = loadConfig(cwd);
-const scope = contextScope(input.transcript_path);
+const scope = contextScope(input);
 
 function normalizeCmd(cmd: string): string {
   return cmd.replace(/\s+/g, " ").trim().slice(0, 200);
@@ -62,7 +62,7 @@ try {
     if (isShell && cfg.failureNudges.enabled) {
       const cmd = String(input.tool_input?.command ?? "");
       if (cmd) bumpFailureStreak(cmd);
-      if (looksLikeTestCommand(cmd)) { state.lastTestsFailing = true; setTestStatus(cwd, true); }
+      if (looksLikeTestCommand(cmd)) { state.lastTestsFailing = true; setTestStatus(cwd, true, sessionId); }
     }
     state.progresslessCalls += 1;
     saveState(cwd, sessionId, state);
@@ -130,8 +130,14 @@ try {
       // a stale failing flag used to survive stderr-only green runs forever.
       const failing = isTestFailure(text, nonZero);
       state.lastTestsFailing = failing;
-      setTestStatus(cwd, failing);
+      setTestStatus(cwd, failing, sessionId);
       if (!failing) progress = true;
+    } else if (!nonZero && showsGreenTestRun(text)) {
+      // A script that wraps the suite (`npm run verify`) is not recognizable by name,
+      // but its green summary is: without this a red flag outlives the run that fixed it.
+      state.lastTestsFailing = false;
+      setTestStatus(cwd, false, sessionId);
+      progress = true;
     }
 
     if (text) {

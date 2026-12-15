@@ -17,6 +17,12 @@ try {
   }
 } catch { /* nothing to clear */ }
 try {
+  // markers of subagents still thought to be running: stale ones would keep the stop guard waiting
+  for (const f of readdirSync(join(dir, "running"))) {
+    try { unlinkSync(join(dir, "running", f)); cleared++; } catch { /* in use */ }
+  }
+} catch { /* no subagent ever ran */ }
+try {
   for (const f of readdirSync(join(dir, "overflow"))) {
     try { unlinkSync(join(dir, "overflow", f)); overflow++; } catch { /* in use */ }
   }

@@ -1,6 +1,6 @@
 ---
 description: Kitchen report — what YesChef saved and blocked this session and recently
-allowed-tools: Bash(node:*)
+allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/dist/report.mjs")
 ---
 
 Produce the kitchen report.

@@ -36655,7 +36655,7 @@ import { readdirSync as readdirSync2, readFileSync as readFileSync2, statSync as
 import { join as join2, extname, basename } from "node:path";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -36687,7 +36687,6 @@ var DEFAULTS = {
   notes: { compactAtChars: 2e4 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -36782,12 +36781,13 @@ function loadConfig(cwd2) {
   return cfg2;
 }
 var READS_RETENTION_MS = 60 * 6e4;
-function setTestStatus(cwd2, failing) {
+function setTestStatus(cwd2, failing, sessionId) {
   try {
-    writeFileSync(join(ensureDir(stateDir(cwd2)), "test-status.json"), JSON.stringify({ failing, t: Date.now() }));
+    writeFileSync(join(ensureDir(stateDir(cwd2)), "test-status.json"), JSON.stringify({ failing, t: Date.now(), ...sessionId ? { session: sessionId } : {} }));
   } catch {
   }
 }
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
 var WALK_IGNORE = /* @__PURE__ */ new Set([
   "node_modules",
   ".git",
@@ -37763,7 +37763,7 @@ ${b.text.slice(-LINE_TAIL)}`);
 // src/mcp/server.ts
 var cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
 var cfg = loadConfig(cwd);
-var VERSION = true ? "0.7.0" : "0.0.0-dev";
+var VERSION = true ? "0.7.1" : "0.0.0-dev";
 var server = new McpServer({ name: "yeschef", version: VERSION });
 function text(s) {
   return { content: [{ type: "text", text: s }] };
@@ -37808,7 +37808,7 @@ server.tool(
 );
 server.tool(
   "notes",
-  "The project's shared mise-en-place notes (sections goal / plan / discoveries / decisions). They persist across sessions and every brigade subagent reads them. read returns the whole file; set replaces one section; append adds lines to it; check marks the first open '- [ ]' plan item containing the given text (case-insensitive) as '- [x]'. The stop guard blocks finishing while '- [ ]' items remain in plan. Above a size threshold the notes are compacted: duplicate lines dropped, checked items replaced by a count, older discoveries archived.",
+  "The project's shared mise-en-place notes (sections goal / plan / discoveries / decisions). They persist across sessions and are shared with the brigade: subagents append what they learn, and the expeditor reads them before verifying. read returns the whole file; set replaces one section; append adds lines to it; check marks the first open '- [ ]' plan item containing the given text (case-insensitive) as '- [x]'. The stop guard blocks finishing while '- [ ]' items remain in plan. Above a size threshold the notes are compacted: duplicate lines dropped, checked items replaced by a count, older discoveries archived.",
   {
     action: external_exports.enum(["read", "set", "append", "check"]).describe("read all | set a section | append to a section | check off a plan item"),
     section: external_exports.enum(SECTIONS).optional().describe("Required for set/append"),

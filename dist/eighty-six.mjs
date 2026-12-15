@@ -18,6 +18,7 @@ function stateDir(cwd2) {
   return join(yeschefHome(), "state", projectSlug(cwd2));
 }
 var READS_RETENTION_MS = 60 * 6e4;
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
 
 // src/eighty-six.ts
 var cwd = process.env.CLAUDE_PROJECT_DIR || process.cwd();
@@ -32,6 +33,16 @@ try {
         cleared++;
       } catch {
       }
+    }
+  }
+} catch {
+}
+try {
+  for (const f of readdirSync(join2(dir, "running"))) {
+    try {
+      unlinkSync(join2(dir, "running", f));
+      cleared++;
+    } catch {
     }
   }
 } catch {

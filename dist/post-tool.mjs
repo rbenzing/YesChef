@@ -4,7 +4,7 @@
 import { statSync as statSync2 } from "node:fs";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -55,7 +55,6 @@ var DEFAULTS = {
   notes: { compactAtChars: 2e4 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -158,7 +157,7 @@ var EMPTY_STATE = {
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
-  brigade: { active: 0, finished: 0 },
+  brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
   compactRecoveryPending: false
@@ -197,12 +196,13 @@ function saveState(cwd2, sessionId2, s) {
   } catch {
   }
 }
-function setTestStatus(cwd2, failing) {
+function setTestStatus(cwd2, failing, sessionId2) {
   try {
-    writeFileSync(join(ensureDir(stateDir(cwd2)), "test-status.json"), JSON.stringify({ failing, t: Date.now() }));
+    writeFileSync(join(ensureDir(stateDir(cwd2)), "test-status.json"), JSON.stringify({ failing, t: Date.now(), ...sessionId2 ? { session: sessionId2 } : {} }));
   } catch {
   }
 }
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
 function telemetryLogPath(cwd2) {
   return join(yeschefHome(), "logs", `${projectSlug(cwd2)}.jsonl`);
 }
@@ -214,8 +214,8 @@ function logEvent(cwd2, sessionId2, event, data = {}) {
   } catch {
   }
 }
-function contextScope(transcriptPath) {
-  return createHash("md5").update(transcriptPath ?? "").digest("hex").slice(0, 8);
+function contextScope(input2) {
+  return createHash("md5").update(input2.agent_id || input2.transcript_path || "").digest("hex").slice(0, 8);
 }
 function hashCall(toolName, toolInput) {
   return createHash("md5").update(toolName + "\0" + JSON.stringify(toolInput ?? {})).digest("hex");
@@ -273,6 +273,10 @@ function isTestFailure(output, exitCodeNonZero) {
   const looksGreen = GREEN_SUMMARY.test(output);
   const looksFailed = FAIL_MARK.test(output) && !/0 failed/i.test(output);
   return looksFailed && !looksGreen;
+}
+var GREEN_COUNT = /(\b[1-9]\d* (passed|passing)\b|\bAll tests passed\b|\btest result: ok\b)/i;
+function showsGreenTestRun(output) {
+  return GREEN_COUNT.test(output) && !isTestFailure(output, false);
 }
 function compactTestOutput(output, exitCodeNonZero, overflowPath) {
   const lines = output.split("\n");
@@ -431,7 +435,7 @@ var sessionId = input.session_id ?? "unknown";
 var tool = input.tool_name ?? "";
 var isShell = tool === "Bash" || tool === "PowerShell";
 var cfg = loadConfig(cwd);
-var scope = contextScope(input.transcript_path);
+var scope = contextScope(input);
 function normalizeCmd(cmd) {
   return cmd.replace(/\s+/g, " ").trim().slice(0, 200);
 }
@@ -465,7 +469,7 @@ try {
       if (cmd) bumpFailureStreak(cmd);
       if (looksLikeTestCommand(cmd)) {
         state.lastTestsFailing = true;
-        setTestStatus(cwd, true);
+        setTestStatus(cwd, true, sessionId);
       }
     }
     state.progresslessCalls += 1;
@@ -519,8 +523,12 @@ try {
     if (isTest) {
       const failing = isTestFailure(text, nonZero);
       state.lastTestsFailing = failing;
-      setTestStatus(cwd, failing);
+      setTestStatus(cwd, failing, sessionId);
       if (!failing) progress = true;
+    } else if (!nonZero && showsGreenTestRun(text)) {
+      state.lastTestsFailing = false;
+      setTestStatus(cwd, false, sessionId);
+      progress = true;
     }
     if (text) {
       let r = { text, savedChars: 0, kind: "unchanged" };

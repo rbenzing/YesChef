@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -49,7 +49,6 @@ var DEFAULTS = {
   notes: { compactAtChars: 2e4 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -152,7 +151,7 @@ var EMPTY_STATE = {
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
-  brigade: { active: 0, finished: 0 },
+  brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
   compactRecoveryPending: false
@@ -191,6 +190,7 @@ function saveState(cwd2, sessionId2, s) {
   } catch {
   }
 }
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
 function matchBySubstring(model, table) {
   const m = (model ?? "").toLowerCase();
   for (const key of Object.keys(table).sort((a, b) => b.length - a.length)) {

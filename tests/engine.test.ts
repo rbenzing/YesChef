@@ -3,7 +3,7 @@ import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
 import { execFileSync, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { detectLoop, pushCall } from "../src/lib/loop.js";
+import { detectLoop, ownCalls, pushOwnCall } from "../src/lib/loop.js";
 import { compactTestOutput, truncateGeneric, looksLikeTestCommand, extractResponseText, isTestFailure } from "../src/lib/compact.js";
 import { runBatchDigest } from "../src/lib/digest.js";
 import { buildFolderDescription } from "../src/lib/folderdesc.js";
@@ -14,29 +14,51 @@ function tmp(): string {
 }
 
 describe("loop detection", () => {
+  // The ring holds "<scope>:<hash>" entries; these cases all run in one context.
+  const push = (h: string[], x: string, window = 24, scope = "main") => pushOwnCall(h, scope, `${scope}:${x}`, window);
   it("flags 3x identical single calls", () => {
-    let h = pushCall([], "aaa", 24);
-    h = pushCall(h, "aaa", 24);
-    expect(detectLoop(h, "aaa", 8, 3).looping).toBe(true);
+    let h = push([], "aaa");
+    h = push(h, "aaa");
+    expect(detectLoop(h, "main:aaa", 8, 3).looping).toBe(true);
   });
   it("flags an A-B-A-B-A-B cycle", () => {
-    let h: any[] = [];
-    for (const x of ["a", "b", "a", "b", "a"]) h = pushCall(h, x, 24);
-    expect(detectLoop(h, "b", 8, 3).looping).toBe(true);
+    let h: string[] = [];
+    for (const x of ["a", "b", "a", "b", "a"]) h = push(h, x);
+    expect(detectLoop(h, "main:b", 8, 3).looping).toBe(true);
   });
   it("does not flag varied work", () => {
-    let h: any[] = [];
-    for (const x of ["a", "b", "c", "a", "d", "e"]) h = pushCall(h, x, 24);
-    expect(detectLoop(h, "f", 8, 3).looping).toBe(false);
+    let h: string[] = [];
+    for (const x of ["a", "b", "c", "a", "d", "e"]) h = push(h, x);
+    expect(detectLoop(h, "main:f", 8, 3).looping).toBe(false);
   });
   it("does not flag a single retry", () => {
-    const h = pushCall([], "aaa", 24);
-    expect(detectLoop(h, "aaa", 8, 3).looping).toBe(false);
+    const h = push([], "aaa");
+    expect(detectLoop(h, "main:aaa", 8, 3).looping).toBe(false);
   });
   it("respects the window cap", () => {
-    let h: any[] = [];
-    for (let i = 0; i < 40; i++) h = pushCall(h, `x${i}`, 10);
+    let h: string[] = [];
+    for (let i = 0; i < 40; i++) h = push(h, `x${i}`, 10);
     expect(h.length).toBe(10);
+  });
+  // A subagent's call between two of the parent's must not hide the parent's loop.
+  it("finds a context's loop through another context's calls", () => {
+    let h = push([], "aaa");
+    h = push(h, "other", 24, "scout");
+    h = push(h, "aaa");
+    h = push(h, "other2", 24, "scout");
+    expect(detectLoop(h, "main:aaa", 8, 3).looping).toBe(false);                  // read as one ring, it is hidden
+    expect(detectLoop(ownCalls(h, "main"), "main:aaa", 8, 3).looping).toBe(true);
+    expect(detectLoop(ownCalls(h, "scout"), "scout:aaa", 8, 3).looping).toBe(false);
+  });
+  it("lets no context push another's history out of the ring", () => {
+    let h = push([], "keep", 10);
+    for (let i = 0; i < 40; i++) h = push(h, `busy${i}`, 10, "scout");
+    expect(ownCalls(h, "main")).toEqual(["main:keep"]);
+    expect(ownCalls(h, "scout")).toHaveLength(10);
+    expect(ownCalls(h, "scout")[9]).toBe("scout:busy39");
+    // the ring as a whole stays bounded however many contexts come and go
+    for (let s = 0; s < 30; s++) for (let i = 0; i < 10; i++) h = push(h, `c${i}`, 10, `agent${s}`);
+    expect(h.length).toBe(80);
   });
 });
 

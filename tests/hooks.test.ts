@@ -3,7 +3,7 @@
 // (the verify script does).
 import { describe, it, expect, beforeEach } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync } from "node:fs";
+import { mkdtempSync, writeFileSync, readFileSync, existsSync, mkdirSync, readdirSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -35,6 +35,16 @@ function statePathOf(): string {
 }
 function readState(): any {
   return JSON.parse(readFileSync(statePathOf(), "utf8"));
+}
+/** Marker files of the subagents the hooks believe are running (see core.ts markSubagent). */
+function runningMarkers(): string[] {
+  try { return readdirSync(join(home, "state", slug(cwd), "running")); } catch { return []; }
+}
+/** Seed the SHARED kitchen notes — the same notes-kitchen.md the MCP notes tool writes — with one open plan item. */
+function openPlanItem(): void {
+  const dir = join(home, "state", slug(cwd));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "notes-kitchen.md"), "# Mise en place\n## goal\nship\n## plan\n- [ ] unfinished thing\n## discoveries\n## decisions\n");
 }
 function runCli(bundle: string): string {
   return execFileSync(process.execPath, [join(DIST, bundle)], {
@@ -204,24 +214,51 @@ describe("post-compaction recovery", () => {
 });
 
 describe("stop guard", () => {
-  it("blocks a premature stop while plan items are open, then yields", () => {
-    // Seed the SHARED kitchen notes — the same notes-kitchen.md the MCP notes
-    // tool writes. The guard must read that namespace, not a per-session file,
-    // or it never sees the plan the model actually keeps.
-    const slug = cwd.replace(/[:\\/]+/g, "-").replace(/^-+|-+$/g, "").toLowerCase().slice(-80);
-    const dir = join(home, "state", slug);
-    execFileSync(process.execPath, ["-e", `require('fs').mkdirSync(${JSON.stringify(dir)},{recursive:true})`]);
-    writeFileSync(join(dir, "notes-kitchen.md"), "# Mise en place\n## goal\nship\n## plan\n- [ ] unfinished thing\n## discoveries\n## decisions\n");
+  // The guard must read the shared notes, not a per-session file, or it never
+  // sees the plan the model actually keeps.
+  it("blocks a stop once while plan items are open; the stop that follows passes", () => {
+    openPlanItem();
     const r1 = runHook("stop.mjs", { hook_event_name: "Stop" });
     expect(r1.decision).toBe("block");
     expect(r1.reason).toContain("unfinished thing");
-    const r2 = runHook("stop.mjs", { hook_event_name: "Stop" });
-    expect(r2.decision).toBe("block");
-    const r3 = runHook("stop.mjs", { hook_event_name: "Stop" }); // max 2 consecutive blocks
-    expect(r3).toBeNull();
+    // Claude Code marks the stop that follows a block; the plan is still open, and it passes.
+    expect(runHook("stop.mjs", { hook_event_name: "Stop", stop_hook_active: true })).toBeNull();
+    // The next unmarked stop is a new one, and is judged again.
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+  });
+  // Without the mark every stop would be blocked, forcing the session on unattended.
+  it("gives way after two blocks if stop_hook_active never arrives", () => {
+    openPlanItem();
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" })).toBeNull();
   });
   it("never blocks when stop_hook_active is set", () => {
     expect(runHook("stop.mjs", { hook_event_name: "Stop", stop_hook_active: true })).toBeNull();
+  });
+  // A chef who stops while cooks are at work is waiting for them. 76% of the stop
+  // blocks in the field were issued in exactly that state, each one a forced turn.
+  it("lets the chef wait while a subagent is running, and judges the stop once all have finished", () => {
+    openPlanItem();
+    const start = (id: string) => runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:line-cook", agent_id: id });
+    const stop = (id: string) => runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:line-cook", agent_id: id });
+    start("agent-a1"); start("agent-b2");
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" })).toBeNull();
+    stop("agent-a1");
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" })).toBeNull();   // b2 is still cooking
+    stop("agent-b2");
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+  });
+  it("does not wait on another session's subagent, or on one that died long ago", () => {
+    openPlanItem();
+    const dir = join(home, "state", slug(cwd), "running");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "some-other-session.agent-x"), "");
+    writeFileSync(join(dir, `${SID}.agent-dead`), "");
+    const longAgo = new Date(Date.now() - 7 * 3600_000);
+    utimesSync(join(dir, `${SID}.agent-dead`), longAgo, longAgo);
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+    expect(runningMarkers()).toEqual(["some-other-session.agent-x"]);   // the dead one is swept
   });
   it("blocks on a fresh failing test marker (fed by run_tests or post-tool) but not a stale one", () => {
     const dir = join(home, "state", slug(cwd));
@@ -234,25 +271,65 @@ describe("stop guard", () => {
     writeFileSync(join(dir, "test-status.json"), JSON.stringify({ failing: true, t: Date.now() - 7 * 3600_000 }));
     expect(runHook("stop.mjs", { hook_event_name: "Stop" })).toBeNull();
   });
+  // A red run is the unfinished work of the session that ran it.
+  it("holds a session to its own red run, not to another session's", () => {
+    const dir = join(home, "state", slug(cwd));
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "test-status.json"), JSON.stringify({ failing: true, t: Date.now(), session: "a-headless-probe" }));
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" })).toBeNull();
+    writeFileSync(join(dir, "test-status.json"), JSON.stringify({ failing: true, t: Date.now(), session: SID }));
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+  });
+  // `npm run verify` is not recognizable as a test command by name. Its green run
+  // used to leave an earlier red flag standing, and the stop guard kept blocking.
+  it("lets a wrapper script's green summary clear the red flag, and nothing less", () => {
+    const status = () => JSON.parse(readFileSync(join(home, "state", slug(cwd), "test-status.json"), "utf8"));
+    const shell = (command: string, stdout: string, exit_code = 0) => runHook("post-tool.mjs", {
+      hook_event_name: "PostToolUse", tool_name: "Bash", tool_input: { command }, tool_response: { stdout, stderr: "", exit_code },
+    });
+    shell("npx vitest run", " Test Files  1 failed | 4 passed (5)\n      Tests  1 failed | 133 passed (134)\n", 1);
+    expect(status()).toMatchObject({ failing: true, session: SID });
+    // not green: a failure count, a nonzero exit, or no test summary at all
+    shell("npm run verify", " Test Files  1 failed | 4 passed (5)\n      Tests  1 failed | 133 passed (134)\n");
+    shell("npm run verify", "      Tests  136 passed (136)\n", 1);
+    shell("git status", "ok, nothing to commit\n");
+    expect(status().failing).toBe(true);
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" }).decision).toBe("block");
+    shell("npm run verify 2>&1 | tail -7", " Test Files  5 passed (5)\n      Tests  136 passed (136)\n");
+    expect(status()).toMatchObject({ failing: false, session: SID });
+    expect(runHook("stop.mjs", { hook_event_name: "Stop" })).toBeNull();
+  });
 });
 
 describe("guard context scoping", () => {
+  // Claude Code sends a subagent's tool calls with the PARENT's session id and
+  // transcript path. Only agent_id tells the contexts apart.
+  const fromAgent = (agentId?: string) => ({ transcript_path: "main.jsonl", ...(agentId ? { agent_id: agentId, agent_type: "yeschef:scout" } : {}) });
+
   it("does not count the parent's reads against a subagent's first read", () => {
     const fp = join(cwd, "shared.txt");
     writeFileSync(fp, "content");
-    const read = (transcript: string) => ({
-      hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: fp }, transcript_path: transcript,
-    });
-    const record = (transcript: string) => ({
-      hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: fp }, tool_response: "content", transcript_path: transcript,
-    });
-    // parent escalates to deny on its own transcript
-    runHook("pre-tool.mjs", read("main.jsonl")); runHook("post-tool.mjs", record("main.jsonl"));
-    runHook("pre-tool.mjs", read("main.jsonl"));
-    const third = runHook("pre-tool.mjs", read("main.jsonl"));
-    expect(third.hookSpecificOutput.permissionDecision).toBe("deny");
-    // a subagent (different transcript) reads the same file for the FIRST time — must pass
-    expect(runHook("pre-tool.mjs", read("agent-scout.jsonl"))).toBeNull();
+    const read = (agentId?: string) => ({ hook_event_name: "PreToolUse", tool_name: "Read", tool_input: { file_path: fp }, ...fromAgent(agentId) });
+    const record = (agentId?: string) => ({ hook_event_name: "PostToolUse", tool_name: "Read", tool_input: { file_path: fp }, tool_response: "content", ...fromAgent(agentId) });
+    // the parent escalates to deny in its own ledger
+    runHook("pre-tool.mjs", read()); runHook("post-tool.mjs", record());
+    runHook("pre-tool.mjs", read());
+    expect(runHook("pre-tool.mjs", read()).hookSpecificOutput.permissionDecision).toBe("deny");
+    // two subagents each read the same file for the FIRST time: both pass, unwarned
+    expect(runHook("pre-tool.mjs", read("agent-a1"))).toBeNull();
+    runHook("post-tool.mjs", record("agent-a1"));
+    expect(runHook("pre-tool.mjs", read("agent-b2"))).toBeNull();
+    // and each subagent's own repeats still escalate in its own ledger
+    expect(runHook("pre-tool.mjs", read("agent-a1")).hookSpecificOutput.additionalContext).toContain("duplicate read #2");
+    expect(runHook("pre-tool.mjs", read("agent-a1")).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+  it("does not count the parent's repeated call toward a subagent's loop", () => {
+    const grep = (agentId?: string) => ({ hook_event_name: "PreToolUse", tool_name: "Grep", tool_input: { pattern: "needle" }, ...fromAgent(agentId) });
+    expect(runHook("pre-tool.mjs", grep())).toBeNull();
+    expect(runHook("pre-tool.mjs", grep())).toBeNull();
+    // the same call from a subagent is its first, not the session's third
+    expect(runHook("pre-tool.mjs", grep("agent-a1"))).toBeNull();
+    expect(runHook("pre-tool.mjs", grep()).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 });
 
@@ -290,32 +367,39 @@ describe("user-prompt budget thresholds", () => {
 });
 
 describe("subagent brigade counters", () => {
-  it("counts start/stop, resets stall accounting, and un-trips paralysis on a finished delegation", () => {
-    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout" });
-    expect(readState().brigade).toEqual({ active: 1, finished: 0 });
+  it("marks a subagent running from start to stop, resets stall accounting, and un-trips paralysis when it finishes", () => {
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout", agent_id: "agent-a1" });
+    expect(runningMarkers()).toEqual([`${SID}.agent-a1`]);
     // simulate a paralysis-tripped kitchen mid-delegation
-    writeFileSync(statePathOf(), JSON.stringify({ ...readState(), paralysisTripped: true, progresslessCalls: 30 }));
-    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:scout" });
+    mkdirSync(join(home, "state", slug(cwd)), { recursive: true });
+    writeFileSync(statePathOf(), JSON.stringify({ paralysisTripped: true, progresslessCalls: 30 }));
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:scout", agent_id: "agent-a1" });
     const s = readState();
-    expect(s.brigade).toEqual({ active: 0, finished: 1 });
+    expect(runningMarkers()).toEqual([]);
+    expect(s.brigade).toEqual({ finished: 1 });
     expect(s.progresslessCalls).toBe(0);
     // "a finished delegation is progress" — progress un-trips paralysis (post-tool
     // does exactly this), otherwise the stop guard stays disabled for the session
     expect(s.paralysisTripped).toBe(false);
   });
-  it("never drives the active count below zero on an orphan stop", () => {
+  it("counts a stop that had no start, and one from a Claude Code that sends no agent_id", () => {
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:scout", agent_id: "agent-orphan" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout" });
     runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:scout" });
-    expect(readState().brigade).toEqual({ active: 0, finished: 1 });
+    expect(readState().brigade).toEqual({ finished: 2 });
+    expect(runningMarkers()).toEqual([]);
   });
   // Claude Code fires SubagentStop with no agent type after each main turn. It is
   // not a delegation, so it must not touch the counters, the stall state or the log.
   it("ignores a stop that names no agent", () => {
-    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout" });
-    writeFileSync(statePathOf(), JSON.stringify({ ...readState(), paralysisTripped: true, progresslessCalls: 30 }));
-    runHook("subagent.mjs", { hook_event_name: "SubagentStop" });
-    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout", agent_id: "agent-a1" });
+    mkdirSync(join(home, "state", slug(cwd)), { recursive: true });
+    writeFileSync(statePathOf(), JSON.stringify({ paralysisTripped: true, progresslessCalls: 30, brigade: { finished: 0 } }));
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_id: "agent-internal" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "", agent_id: "agent-a1" });
     const s = readState();
-    expect(s.brigade).toEqual({ active: 1, finished: 0 });   // the scout is still running
+    expect(s.brigade).toEqual({ finished: 0 });
+    expect(runningMarkers()).toEqual([`${SID}.agent-a1`]);   // the scout is still running
     expect(s.progresslessCalls).toBe(30);
     expect(s.paralysisTripped).toBe(true);
     const log = readFileSync(join(home, "logs", `${slug(cwd)}.jsonl`), "utf8");
@@ -406,8 +490,10 @@ describe("report and 86 CLIs", () => {
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, `${SID}.json`), "{}");
     writeFileSync(join(dir, "notes-kitchen.md"), "# Mise en place\n## plan\n- [ ] keep me\n");
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:scout", agent_id: "agent-stuck" });
     const out = runCli("eighty-six.mjs");
-    expect(out).toContain("cleared 1");
+    expect(out).toContain("cleared 2");   // the state file and the stuck subagent's marker
+    expect(runningMarkers()).toEqual([]);
     expect(existsSync(join(dir, `${SID}.json`))).toBe(false);
     expect(existsSync(join(dir, "notes-kitchen.md"))).toBe(true);
   });
@@ -431,5 +517,19 @@ describe("statusline", () => {
     });
     expect(run({ model: { id: "claude-opus-5-5" }, effort: { level: "xhigh" } })).toContain("opus-5-5 xhigh");
     expect(run({ model: { id: "claude-opus-5-5" } })).not.toMatch(/opus-5-5 \w/);
+  });
+  it("shows how many cooks are on, from the running markers of the session it is drawing", () => {
+    const line = () => execFileSync(process.execPath, [join(DIST, "statusline.mjs")], {
+      input: JSON.stringify({ session_id: SID, workspace: { current_dir: cwd } }),
+      env: { ...process.env, YESCHEF_HOME: home },
+      encoding: "utf8",
+    });
+    runHook("pre-tool.mjs", { hook_event_name: "PreToolUse", tool_name: "Grep", tool_input: { pattern: "x" } });   // gives the session a state file
+    expect(line()).not.toContain("cook");
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:line-cook", agent_id: "agent-a1" });
+    runHook("subagent.mjs", { hook_event_name: "SubagentStart", agent_type: "yeschef:line-cook", agent_id: "agent-b2" });
+    expect(line()).toContain("2 cooks on");
+    runHook("subagent.mjs", { hook_event_name: "SubagentStop", agent_type: "yeschef:line-cook", agent_id: "agent-b2" });
+    expect(line()).toContain("1 cook on");
   });
 });

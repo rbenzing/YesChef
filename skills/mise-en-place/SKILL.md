@@ -33,22 +33,17 @@ floor is the discipline: never spend a whole turn on ONE discovery call.
 
 ## Token thrift rules
 
-1. **Never re-dump.** Earlier reads are referenced as `file:line`. Re-reading an
-   unchanged file gets blocked by the kitchen guardrails.
-2. **Batch or delegate.** >2 expected reads → scout. Discovery → batch_digest.
-3. **Tests through `mcp__plugin_yeschef_yeschef__run_tests`** — failures come back compacted,
-   green runs come back as one line.
-4. **Notes are memory, not transcript.** Durable facts go in notes (one line
+1. **Never re-dump.** A re-read bills the file again on every later turn;
+   reference earlier reads as `file:line`.
+2. **Notes are memory, not transcript.** Durable facts go in notes (one line
    each); the transcript is allowed to be forgotten (compaction).
-5. **Act once you know enough.** When you have enough information to act, act;
-   don't re-derive facts already established. Decide, fire tools, adjust.
-6. **Plan items are the contract.** The stop guard blocks finishing with open
-   `- [ ]` items — keep the plan honest: check off what's done, delete what's
-   obsolete (with a one-line decision note).
+3. **Plan items are the contract.** The stop guard blocks finishing with open
+   `- [ ]` items, and after a failing test run. Keep the plan honest: check off
+   what's done, and drop an obsolete item by rewriting the plan
+   (`action:"set"`) with a one-line decision note.
 
-## Anti-patterns the kitchen will push back on
+## When a guard fires
 
-- The same tool call twice with identical inputs and no new information (loop guard).
-- Read → Read → Read of the same unchanged file (duplicate-read guard).
-- Retrying a failing command verbatim a third time (failure nudges).
-- 36+ tool calls with no edit, no new file, no passing test (paralysis abort).
+Guards deny a repeated identical call and a re-read of an unchanged file, and
+flag a long run of calls with no progress. When one fires, follow its message
+instead of retrying.

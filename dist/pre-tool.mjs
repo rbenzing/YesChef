@@ -4,7 +4,7 @@
 import { statSync as statSync2 } from "node:fs";
 
 // src/lib/core.ts
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -52,7 +52,6 @@ var DEFAULTS = {
   notes: { compactAtChars: 2e4 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -155,7 +154,7 @@ var EMPTY_STATE = {
   stopBlocks: 0,
   blocked: { loops: 0, dupReads: 0 },
   compaction: { results: 0, savedChars: 0 },
-  brigade: { active: 0, finished: 0 },
+  brigade: { finished: 0 },
   lastTestsFailing: false,
   turn: 0,
   compactRecoveryPending: false
@@ -194,6 +193,7 @@ function saveState(cwd2, sessionId2, s) {
   } catch {
   }
 }
+var RUNNING_MAX_AGE_MS = 6 * 36e5;
 function telemetryLogPath(cwd2) {
   return join(yeschefHome(), "logs", `${projectSlug(cwd2)}.jsonl`);
 }
@@ -205,8 +205,8 @@ function logEvent(cwd2, sessionId2, event, data = {}) {
   } catch {
   }
 }
-function contextScope(transcriptPath) {
-  return createHash("md5").update(transcriptPath ?? "").digest("hex").slice(0, 8);
+function contextScope(input2) {
+  return createHash("md5").update(input2.agent_id || input2.transcript_path || "").digest("hex").slice(0, 8);
 }
 function hashCall(toolName, toolInput) {
   return createHash("md5").update(toolName + "\0" + JSON.stringify(toolInput ?? {})).digest("hex");
@@ -232,9 +232,16 @@ function detectLoop(history, next, maxCycleSize, repeatsToBlock) {
   }
   return { looping: false, cycleSize: 0, repeats: 0 };
 }
-function pushCall(history, hash, windowSize) {
-  const next = [...history, hash];
-  return next.length > windowSize ? next.slice(next.length - windowSize) : next;
+var MAX_CONTEXTS = 8;
+function ownCalls(history, scope2) {
+  return history.filter((h) => h.startsWith(`${scope2}:`));
+}
+function pushOwnCall(history, scope2, entry, windowSize) {
+  const next = [...history, entry];
+  let surplus = ownCalls(next, scope2).length - windowSize;
+  const kept = surplus > 0 ? next.filter((h) => !(h.startsWith(`${scope2}:`) && surplus-- > 0)) : next;
+  const cap = windowSize * MAX_CONTEXTS;
+  return kept.length > cap ? kept.slice(kept.length - cap) : kept;
 }
 var LOOP_WARNING = (cycleSize, repeats) => `[yeschef] LoopWarning: this exact tool call completes a cycle of ${cycleSize} call(s) repeated ${repeats}x with no new information. Stop and change approach: re-read the last error fully, state what you expected vs. what happened in your mise notes, then try a DIFFERENT tool or different inputs. Do not reissue the same call.`;
 
@@ -244,7 +251,7 @@ var cwd = input.cwd ?? process.cwd();
 var sessionId = input.session_id ?? "unknown";
 var tool = input.tool_name ?? "";
 var cfg = loadConfig(cwd);
-var scope = contextScope(input.transcript_path);
+var scope = contextScope(input);
 function deny(reason) {
   emit({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 }
@@ -255,8 +262,8 @@ try {
   const state = loadState(cwd, sessionId);
   if (cfg.enforcement.loopGuard !== "off") {
     const h = `${scope}:${hashCall(tool, input.tool_input)}`;
-    const verdict = detectLoop(state.calls, h, cfg.loop.maxCycleSize, cfg.loop.repeatsToBlock);
-    state.calls = pushCall(state.calls, h, cfg.loop.windowSize);
+    const verdict = detectLoop(ownCalls(state.calls, scope), h, cfg.loop.maxCycleSize, cfg.loop.repeatsToBlock);
+    state.calls = pushOwnCall(state.calls, scope, h, cfg.loop.windowSize);
     if (verdict.looping) {
       state.blocked.loops += 1;
       saveState(cwd, sessionId, state);

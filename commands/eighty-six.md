@@ -1,7 +1,8 @@
 ---
 description: 86 it — clear stuck kitchen state (loop counters, read cache, stall flags) and optionally the notes
 argument-hint: "[notes|all]"
-allowed-tools: Bash(node:*), mcp__plugin_yeschef_yeschef__notes
+disable-model-invocation: true
+allowed-tools: Bash(node "${CLAUDE_PLUGIN_ROOT}/dist/eighty-six.mjs"), mcp__plugin_yeschef_yeschef__notes
 ---
 
 The user wants to clear stuck YesChef state ("86 it").

@@ -1,6 +1,6 @@
 // Core plumbing shared by every hook, the MCP server, and the statusline.
 // Zero runtime dependencies; everything bundles into self-contained dist files.
-import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync } from "node:fs";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, renameSync, appendFileSync, statSync, openSync, readSync, closeSync, readdirSync, unlinkSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
@@ -17,6 +17,8 @@ export interface HookInput {
   tool_response?: any;
   prompt?: string;
   stop_hook_active?: boolean;
+  agent_id?: string;     // set when the hook fires inside a subagent
+  agent_type?: string;
   [k: string]: any;
 }
 
@@ -82,7 +84,6 @@ export interface YesChefConfig {
   notes: { compactAtChars: number };
   loop: { maxCycleSize: number; repeatsToBlock: number; windowSize: number };
   duplicateRead: { ttlMinutes: number; warnOn: number; blockOn: number };
-  stop: { maxConsecutiveBlocks: number };
   telemetry: { enabled: boolean };
   pricing: {
     models: Record<string, [number, number]>;  // model-id substring → [inputUSD/MTok, outputUSD/MTok]; longest key wins
@@ -108,7 +109,6 @@ export const DEFAULTS: YesChefConfig = {
   notes: { compactAtChars: 20000 },
   loop: { maxCycleSize: 8, repeatsToBlock: 3, windowSize: 24 },
   duplicateRead: { ttlMinutes: 10, warnOn: 2, blockOn: 3 },
-  stop: { maxConsecutiveBlocks: 2 },
   telemetry: { enabled: true },
   // Rates verified against platform.claude.com/docs/en/about-claude/pricing and
   // .../build-with-claude/fast-mode (2026-11-10).
@@ -189,7 +189,7 @@ export interface SessionState {
   stopBlocks: number;
   blocked: { loops: number; dupReads: number };
   compaction: { results: number; savedChars: number };
-  brigade: { active: number; finished: number };
+  brigade: { finished: number };             // subagents that have finished; the running ones are marker files (subagentsRunning)
   lastTestsFailing: boolean;
   turn: number;
   // Set by the PostCompact hook (whose own output cannot carry context — the
@@ -201,7 +201,7 @@ export interface SessionState {
 const EMPTY_STATE: SessionState = {
   calls: [], reads: {}, failures: {}, progresslessCalls: 0, paralysisTripped: false,
   stopBlocks: 0, blocked: { loops: 0, dupReads: 0 }, compaction: { results: 0, savedChars: 0 },
-  brigade: { active: 0, finished: 0 }, lastTestsFailing: false, turn: 0, compactRecoveryPending: false,
+  brigade: { finished: 0 }, lastTestsFailing: false, turn: 0, compactRecoveryPending: false,
 };
 
 export function statePath(cwd: string, sessionId: string): string {
@@ -261,14 +261,16 @@ export function saveState(cwd: string, sessionId: string, s: SessionState): void
  * runs in the server process and has no session id, so per-session state can't
  * carry this signal). The stop guard reads it with a freshness window so a stale
  * red flag from a long-dead run can't block unrelated sessions forever.
+ * A writer that knows its session names it: a red run is that session's unfinished
+ * work, and holding another session of the same project to it is a false alarm.
  */
-export function setTestStatus(cwd: string, failing: boolean): void {
+export function setTestStatus(cwd: string, failing: boolean, sessionId?: string): void {
   try {
-    writeFileSync(join(ensureDir(stateDir(cwd)), "test-status.json"), JSON.stringify({ failing, t: Date.now() }));
+    writeFileSync(join(ensureDir(stateDir(cwd)), "test-status.json"), JSON.stringify({ failing, t: Date.now(), ...(sessionId ? { session: sessionId } : {}) }));
   } catch { /* marker loss just weakens the stop guard */ }
 }
 
-export function getTestStatus(cwd: string, maxAgeMs: number): { failing: boolean; t: number } | null {
+export function getTestStatus(cwd: string, maxAgeMs: number): { failing: boolean; t: number; session?: string } | null {
   try {
     const s = JSON.parse(readFileSync(join(stateDir(cwd), "test-status.json"), "utf8"));
     if (typeof s?.failing !== "boolean" || typeof s?.t !== "number") return null;
@@ -277,6 +279,40 @@ export function getTestStatus(cwd: string, maxAgeMs: number): { failing: boolean
   } catch {
     return null;
   }
+}
+
+// ---------- delegated work in flight ----------
+
+/** A marker older than this belongs to a subagent that died without a stop event. */
+const RUNNING_MAX_AGE_MS = 6 * 3600_000;
+const safeId = (id: string): string => id.replace(/[^\w-]/g, "");
+const runningDir = (cwd: string): string => join(stateDir(cwd), "running");
+
+/**
+ * One marker file per running subagent, written at SubagentStart and removed at
+ * SubagentStop. A file per agent needs no read-modify-write, so hooks running in
+ * parallel cannot lose or resurrect it the way they can a counter in the session state.
+ */
+export function markSubagent(cwd: string, sessionId: string, agentId: string, running: boolean): void {
+  try {
+    const name = `${safeId(sessionId)}.${safeId(agentId)}`;
+    if (running) writeFileSync(join(ensureDir(runningDir(cwd)), name), "");
+    else unlinkSync(join(runningDir(cwd), name));
+  } catch { /* a lost marker only costs the stop guard its patience */ }
+}
+
+/** How many of this session's subagents are still running. */
+export function subagentsRunning(cwd: string, sessionId: string): number {
+  let n = 0;
+  try {
+    const dir = runningDir(cwd);
+    for (const f of readdirSync(dir)) {
+      if (!f.startsWith(`${safeId(sessionId)}.`)) continue;
+      if (Date.now() - statSync(join(dir, f)).mtimeMs > RUNNING_MAX_AGE_MS) { try { unlinkSync(join(dir, f)); } catch { /* gone already */ } continue; }
+      n++;
+    }
+  } catch { /* none were ever started */ }
+  return n;
 }
 
 // ---------- shared file-walk exclusions ----------
@@ -311,15 +347,16 @@ export function logEvent(cwd: string, sessionId: string, event: string, data: Re
 // ---------- hashing ----------
 
 /**
- * Guard scope for the loop/dup-read ledgers. Subagents share the parent's
- * session_id but run on their own transcript, so keying guard entries by
- * session alone made a scout's FIRST read of a file count as the parent's
- * third (observed live: fresh subagents denied with "already in context").
- * Scoping by transcript path isolates each context; when the field is absent
- * everything degrades to the old shared behavior.
+ * Guard scope for the loop/dup-read ledgers: one per context, so a subagent's
+ * FIRST read of a file does not count as the parent's third (observed live:
+ * fresh subagents warned and denied with "already in context").
+ * A tool call made inside a subagent arrives with the parent's session_id AND
+ * the parent's transcript_path (seen on Claude Code 2.1.346), so neither tells
+ * contexts apart. `agent_id` does: it names the subagent, and the main
+ * conversation's calls carry none, so those are keyed by the transcript.
  */
-export function contextScope(transcriptPath: string | undefined): string {
-  return createHash("md5").update(transcriptPath ?? "").digest("hex").slice(0, 8);
+export function contextScope(input: Pick<HookInput, "agent_id" | "transcript_path">): string {
+  return createHash("md5").update(input.agent_id || input.transcript_path || "").digest("hex").slice(0, 8);
 }
 
 export function hashCall(toolName: string, toolInput: any): string {

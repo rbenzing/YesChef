@@ -1,6 +1,6 @@
 ---
 name: brigade
-description: The YesChef delegation playbook - when and how to route work to scout, line-cook, and expeditor subagents, write good tickets, and run parallel service. Use when a task spans multiple files or subsystems, needs heavy exploration, or has parallelizable parts.
+description: The YesChef delegation playbook - which work goes to the scout, line-cook, expeditor, researcher and sous-chef subagents, how to write their tickets, and how to run parallel service. Use when a task spans multiple files or subsystems, needs heavy exploration or web research, has parallelizable parts, or when a run went wrong or cost too much.
 ---
 
 # Run the brigade — delegation that saves tokens instead of spending them
@@ -52,6 +52,8 @@ src/auth/login.ts:40-55. Don't touch token TTLs. Verify: npx vitest run src/auth
 1. Don't delegate what one narrow read answers (delegation has overhead too).
 2. Never spawn two cooks on overlapping files.
 3. Everything the brigade learns flows through `mcp__plugin_yeschef_yeschef__notes` — it is the
-   shared pass between stations; subagents read it on start, you read it after.
+   shared pass between stations. Subagents append to it and you read it after;
+   only the expeditor reads it on start, so a ticket must carry everything its
+   cook needs.
 4. When a digest comes back bloated (raw dumps), record its useful findings as
    notes lines and reference those — don't re-quote the bloat into context.

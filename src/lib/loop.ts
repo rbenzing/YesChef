@@ -35,9 +35,31 @@ export function detectLoop(
   return { looping: false, cycleSize: 0, repeats: 0 };
 }
 
-export function pushCall(history: string[], hash: string, windowSize: number): string[] {
-  const next = [...history, hash];
-  return next.length > windowSize ? next.slice(next.length - windowSize) : next;
+/** How many contexts' windows the shared ring keeps. */
+const MAX_CONTEXTS = 8;
+
+/**
+ * One ring holds every context's calls (the main conversation's and each
+ * subagent's), each entry written "<scope>:<hash>". A cycle is only a cycle
+ * within one context, so detection runs on that context's own calls: read in
+ * one ring, a subagent's call between two of the parent's would hide the
+ * parent's loop.
+ */
+export function ownCalls(history: string[], scope: string): string[] {
+  return history.filter((h) => h.startsWith(`${scope}:`));
+}
+
+/**
+ * Add a context's call to the ring. Each context keeps its own newest
+ * `windowSize` calls, so parallel subagents cannot push each other's history
+ * out; the ring as a whole keeps the newest windowSize × MAX_CONTEXTS.
+ */
+export function pushOwnCall(history: string[], scope: string, entry: string, windowSize: number): string[] {
+  const next = [...history, entry];
+  let surplus = ownCalls(next, scope).length - windowSize;
+  const kept = surplus > 0 ? next.filter((h) => !(h.startsWith(`${scope}:`) && surplus-- > 0)) : next;
+  const cap = windowSize * MAX_CONTEXTS;
+  return kept.length > cap ? kept.slice(kept.length - cap) : kept;
 }
 
 export const LOOP_WARNING = (cycleSize: number, repeats: number) =>

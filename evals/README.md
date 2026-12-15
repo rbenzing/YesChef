@@ -10,13 +10,21 @@ the final message.
 ## Running
 
 ```bash
-claude plugin eval .                       # all cases, with/without ablation
-claude plugin eval . --case no-skill-*     # one case
-claude plugin eval . --ablation none --runs 1   # cheap iteration on graders
+claude plugin eval . --scaffold                       # all cases, with/without ablation
+claude plugin eval . --scaffold --case no-skill-*     # one case
+claude plugin eval . --scaffold --ablation none --runs 1   # cheap iteration on graders
 ```
 
+`--scaffold` is required. Every case asks about "this project", and a run starts
+in an empty workspace: each case's `seed.sh` (through `seed-project.sh`) fills it
+with the plugin's tracked files as of `HEAD`, without `evals/`, so the agent
+cannot read the graders. Without the flag the agent is asked about an empty
+folder and the scores mean nothing. The seed script needs `git` and `tar` on
+`PATH`; Git Bash provides both on Windows.
+
 Defaults are `runs: 3` per arm and a with/without ablation arm, so a full run is
-~30 agent runs. Use `--ablation none --runs 1` while tuning graders.
+~30 agent runs. Use `--ablation none --runs 1` while tuning graders. Add
+`--no-publish` to keep the HTML report on this machine.
 
 ## Cases
 
